@@ -34,8 +34,14 @@ _platform_properties['platform']['enum']=['android','ios','web','server']
 for _status in ('result','doctor','drive','cleanup'):
     _platform_properties[_status]['enum']=sorted(RESULTS)
     _platform_properties[_status]['description']='Exact status token only. Put explanations in observation or evidence files.'
+_criterion_properties = RESULT_SCHEMA['properties']['criteria']['items']['properties']
+_criterion_properties['platform_results']['description'] = (
+    'One row per distinct required platform for this criterion. Combine repeated '
+    'observations for the same platform into its single row. Use [] when no platforms apply.'
+)
 
-RESULT_SCHEMA['properties']['criteria']['items']['properties']['evidence']['description']='Exactly ONE existing relative file path in the review workspace. Not a sentence, URL, line reference or semicolon-separated paths. Write a qa-tools evidence file that cites any additional sources.'
+
+RESULT_SCHEMA['properties']['criteria']['items']['properties']['evidence']['description']='Exactly ONE existing relative file path in the review workspace. For required visual criteria, use the captured PNG under qa-tools/. For other criteria, a qa-tools evidence file can cite additional sources.'
 RESULT_SCHEMA['properties']['findings']['items']['properties']['evidence']['description']='Exactly ONE existing relative file path in the review workspace. Put observations and line references inside that file, not in this field.'
 _finding_properties=RESULT_SCHEMA['properties']['findings']['items']['properties']
 _finding_properties['kind']={'type':'string','enum':sorted(KINDS)}
@@ -360,7 +366,7 @@ class QA:
                 raise ValueError('QA isolation refuses product symlinks')
             current_state=self.tasks.read();current_target=current_state['tasks'][config['target_task_id']]
             previous_issues=[copy.deepcopy(i) for i in current_state.get('issues',[]) if i.get('task_id')==config['target_task_id']]
-            packet={'previous_findings':previous_issues,'previous_qa_attempts':copy.deepcopy(config.get('attempts',[])),'current_target':{'task_id':current_target['task_id'],'inputs':current_target['inputs'],'outputs':current_target['outputs'],'state':current_target['state'],'development_tracking':current_target.get('development_tracking',{})},'qa_stage':config['stage'],'qa_task_id':task_id,'target_task_id':config['target_task_id'],'criteria':task['criteria'],'original_requests':config['original_requests'],'inputs':task['inputs'],'baseline':config['target_baseline'],'code_manifest':before,'source_manifest_scope':config.get('manifest_scope',{'mode':'UNKNOWN'}),'source_target_manifest':source_before,'authorized_generated_paths':generated,'commands':config['commands'],'instructions':'Inspect original requests and frozen inputs. Do not modify product files. Write evidence only under qa-tools/. Findings must distinguish baseline errors, implementation violations, usability, suggestions. No approval from self-report alone. Return the exact supplied QA result schema.','result_schema':RESULT_SCHEMA}
+            packet={'previous_findings':previous_issues,'previous_qa_attempts':copy.deepcopy(config.get('attempts',[])),'current_target':{'task_id':current_target['task_id'],'inputs':current_target['inputs'],'outputs':current_target['outputs'],'state':current_target['state'],'development_tracking':current_target.get('development_tracking',{})},'qa_stage':config['stage'],'qa_task_id':task_id,'target_task_id':config['target_task_id'],'criteria':task['criteria'],'original_requests':config['original_requests'],'inputs':task['inputs'],'baseline':config['target_baseline'],'code_manifest':before,'source_manifest_scope':config.get('manifest_scope',{'mode':'UNKNOWN'}),'source_target_manifest':source_before,'authorized_generated_paths':generated,'commands':config['commands'],'instructions':'Inspect original requests and frozen inputs. Do not modify product files. Write evidence only under qa-tools/. Findings must distinguish baseline errors, implementation violations, usability, suggestions. For a required visual criterion, put one actual PNG screenshot captured during this review under qa-tools/ and set criterion evidence to its relative .png path. List additional per-platform captures under the corresponding platform evidence. If no capture is possible, report NOT_RUN or BLOCKED. No approval from self-report alone. Return the exact supplied QA result schema.','result_schema':RESULT_SCHEMA}
             from harness.human_progress import for_task, message
             progress=for_task(self.root,task_id,self.tasks.run_id)
             packet['human_progress']=progress
@@ -368,7 +374,7 @@ class QA:
             packet['progress_instructions']='Use the same native checklist at major transitions. Keep repair/retest within its task; identify product/harness/environment failures only with evidence; report unexecuted checks honestly.'
             if task.get('verification_contract'):
                 packet['verification_contract']=copy.deepcopy(task['verification_contract'])
-                packet['instructions']+=' Return platform_results for every criterion platform in verification_contract: exact environment, command_or_steps, expected, observed, doctor/drive/cleanup verdicts, and relative observation evidence paths. Build/API success never substitutes for a required UI journey. Missing tools/devices/auth must remain NOT_RUN/BLOCKED, never weaken expectations.'
+                packet['instructions']+=' Return exactly one platform_results row per distinct required platform of each criterion in verification_contract: exact environment, command_or_steps, expected, observed, doctor/drive/cleanup verdicts, and relative observation evidence paths. Build/API success never substitutes for a required UI journey. Missing tools/devices/auth must remain NOT_RUN/BLOCKED, never weaken expectations.'
             packet['requirement_lineage']=lineage_comparison or {'semantic_review':'NOT_ESTABLISHED','legacy_inputs':'authority not certified'}
             if lineage_comparison:
                 packet['instructions']+=' Independently read the literal user source and approved requirements, not just the derived inventory. Detect missing original items, changed values/behavior and exclusions. Agent-authored documents are never user authority. Verify exact approval evidence. Return baseline_gap/baseline_contradiction to planning; do not invent policy. A HARNESS_TRIAL PASS is execution-path evidence only, never product compliance.'

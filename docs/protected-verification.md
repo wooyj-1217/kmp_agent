@@ -50,7 +50,7 @@ rtk proxy python3 -m harness.verification_runner --definition tools/verification
 rtk proxy python3 -m harness.protected_verification status --root /absolute/project --task-id TASK_ID
 ```
 
-실운영에서는 후보 작업본 밖 관리자 소유의 신뢰 설치에서 판정기와 발행자를 실행해야 한다. `publish --root ... --task-id ... --private-key ... --job-id ...`는 root 발행자만 허용한다. 키와 정책·상위 디렉터리는 비신뢰 계정이 쓰거나 키를 읽을 수 없어야 한다. 후보 실행은 구현/QA와도 다른 비특권 `execution_uid/execution_gid`로 강등한다. 관리자 소유 실행 작업본에는 명시한 빌드/결과 경로만 worker 쓰기를 허용하며 Git 제어·발행 출력 경로와 심볼릭 링크는 거부한다. 서명 키는 실행 작업본 밖에 둔다. 단순 actor ID 분리나 에이전트 계정에 제공한 서명 키로는 이 경계를 보장하지 않는다.
+실운영에서는 후보 작업본 밖 관리자 소유의 신뢰 설치에서 판정기와 발행자를 실행해야 한다. `publish --root ... --task-id ... --private-key ... --job-id ... [--timeout 300]`는 root 발행자만 허용한다. `--timeout`은 검증 명령별 제한 시간(초)이다. 키와 정책·상위 디렉터리는 비신뢰 계정이 쓰거나 키를 읽을 수 없어야 한다. 후보 실행은 구현/QA와도 다른 비특권 `execution_uid/execution_gid`로 강등한다. 관리자 소유 실행 작업본에는 명시한 빌드/결과 경로만 worker 쓰기를 허용하며 Git 제어·발행 출력 경로와 심볼릭 링크는 거부한다. 서명 키는 실행 작업본 밖에 둔다. 단순 actor ID 분리나 에이전트 계정에 제공한 서명 키로는 이 경계를 보장하지 않는다.
 
 이번 변경은 보호 서비스·OS 계정·키·관리자 정책을 배포하지 않는다. 따라서 현재 로컬 관찰 성공도 공식 완료는 `PROTECTED_AUTHORITY_UNAVAILABLE`로 차단된다. 합성 authority fixture의 실제 서명/완료 진입점 시험은 판정 계약의 회귀 증거이며 실서비스 배포 실증이 아니다. 후보 브랜치가 자신의 판정기 코드를 바꾸어 실행한 출력은 공식 판정으로 신뢰하지 않는다.
 
