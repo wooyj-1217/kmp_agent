@@ -27,13 +27,13 @@ class RuntimeLimitsTests(unittest.TestCase):
         self.manager=Tasks(self.root,run_id)
         configure(self.manager)
         self.runs={}
-    def begin(self,role):
+    def begin(self,role,execution_mode='local_check'):
         tid='RUNTIME-'+role.upper()
         self.manager.register('RUNTIME-FIXTURE',tid,role,'Synthetic '+role,'documentation fixture only',
                               [{'id':'AC','required':True,'text':'native task records exist'}],['input.md'],
                               work_type='HARNESS_BUILD',execution_scope='documentation')
         self.manager.ready(tid)
-        run=self.manager.begin(tid,role,execution_mode='local_check');self.runs[role]=(tid,run['agent_run_id'])
+        run=self.manager.begin(tid,role,execution_mode=execution_mode);self.runs[role]=(tid,run['agent_run_id'])
         return self.runs[role]
     def admissions(self):
         return self.manager.read().get('runtime_budgets',{}).get(self.manager.run_id,{}).get('admissions',[])
@@ -155,6 +155,23 @@ class RuntimeLimitsTests(unittest.TestCase):
         self.assertEqual(marker.read_text(),'held')
         self.assertEqual(result['returncode'],124);self.assertEqual(result['error'],'TimeoutExpired')
         kill.assert_called();self.assertTrue(self.admissions()[0]['released_at'])
+
+    def test_worker_finish_skips_legacy_full_session_collection(self):
+        tid, aid = self.begin('verification', execution_mode='independent_process')
+        binary = self.synthetic_adapter(
+            'import json\nprint(json.dumps({"type": "thread.started", "thread_id": "worker-thread"}))\n'
+        )
+        with (
+            patch.object(Roles, 'collect_codex', return_value={'usage': 'UNKNOWN'}) as legacy,
+            patch('harness.usage_collection.poll', return_value={'sessions': []}) as poll,
+        ):
+            result = run_codex(self.manager, tid, aid, self.root, {},
+                               self.root/'usage-evidence', binary, 5)
+        self.assertEqual(result['returncode'], 0)
+        legacy.assert_not_called()
+        self.assertTrue(poll.call_args_list)
+        for call in poll.call_args_list:
+            self.assertEqual(call.kwargs['session_ids'], {'worker-thread'})
 
     def test_adapter_malformed_result_never_becomes_completion(self):
         tid,aid=self.begin('development')

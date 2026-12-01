@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 from harness import protected_verification as pv
@@ -152,6 +153,14 @@ class ProtectedVerificationTests(unittest.TestCase):
     def test_new_tests_allowed_but_do_not_replace_mandatory_scenarios(self):
         (self.root/'new_test.py').write_text('assert True'); self.git('add','new_test.py'); self.git('commit','-m','additional test')
         self.sign(); self.assertEqual(self.complete(),'DONE')
+
+    def test_publish_cli_forwards_explicit_timeout(self):
+        with mock.patch.object(pv, 'publish', return_value=self.root) as publish:
+            self.assertEqual(pv.main([
+                'publish', '--root', str(self.root), '--task-id', 'T',
+                '--private-key', str(self.key), '--job-id', 'timeout-job', '--timeout', '17',
+            ]), 0)
+        publish.assert_called_once_with(self.root, 'T', self.key, 'timeout-job', timeout=17)
 
     def test_agent_cannot_change_completion_configuration_or_publish(self):
         with self.assertRaises(PermissionError):self.manager.configure_completion('T',[],False,False,'agent bypass')

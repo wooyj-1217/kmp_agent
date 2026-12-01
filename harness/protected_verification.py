@@ -407,13 +407,15 @@ def gate(manager, task):
     return result
 
 
-def publish(root, task_id, private_key, job_id):
+def publish(root, task_id, private_key, job_id, *, timeout=300):
     """Protected job only: execute approved definitions, never sign an agent report.
 
     Administrator must isolate this service identity and its key from candidate
     commands (VM/container/job boundary); merely using another actor_id is unsafe.
     This entrypoint must run from the administrator-owned trusted installation.
     """
+    if type(timeout) is not int or timeout <= 0:
+        raise ValueError('protected verification timeout must be a positive integer')
     policy = load_policy(root)
     if not policy or os.geteuid() != 0 or policy['publisher_uid'] != 0 or policy['agent_uid'] == 0:
         raise PermissionError('only protected verification publisher identity may issue results')
@@ -441,7 +443,7 @@ def publish(root, task_id, private_key, job_id):
         if not any(rel == p or rel.startswith(p + '/') for p in writable):
             _protected(path)
     before = candidate(workspace, contract, identity=(uid, gid))
-    observed = _runner().run_verification(contract['definition'], workspace, execution_identity=(uid, gid))
+    observed = _runner().run_verification(contract['definition'], workspace, timeout=timeout, execution_identity=(uid, gid))
     after = candidate(workspace, contract, identity=(uid, gid))
     if before != after:
         raise ValueError('submitted code or validation inputs changed during protected job')
@@ -478,11 +480,14 @@ def main(argv=None):
     parser.add_argument('--task-id', required=True)
     parser.add_argument('--private-key', type=Path)
     parser.add_argument('--job-id')
+    parser.add_argument('--timeout', type=int, default=300, help='verification timeout per check in seconds')
     args = parser.parse_args(argv)
     if args.action == 'publish':
         if not args.private_key or not args.job_id:
             parser.error('publish requires protected private key and job ID')
-        print(publish(args.root, args.task_id, args.private_key, args.job_id)); return 0
+        if args.timeout <= 0:
+            parser.error('--timeout must be positive')
+        print(publish(args.root, args.task_id, args.private_key, args.job_id, timeout=args.timeout)); return 0
     # No candidate import: the protected installed evaluator reads the ledger as data.
     try:
         state = json.loads((args.root/'.harness/tasks/tasks.yaml').read_text())

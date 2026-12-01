@@ -70,7 +70,6 @@ def _communicate_stream(child, prompt, timeout, stream):
             stream.tick()
     result = _drain(child)
     check()
-    stream.tick()
     return result
 
 
@@ -260,15 +259,15 @@ def run_codex(manager, task_id, agent_run_id, workspace: Path, packet: dict,
             result = validator(json.loads(result_path.read_text()))
         except (OSError, ValueError, TypeError) as exc:
             result_error = str(exc)
-    usage_status = 'UNKNOWN'
-    usage_error = None
-    try:
-        # collect_codex expects pure CLI JSONL. RTK diagnostics are never labels.
-        stream = '\n'.join(json.dumps(json.loads(line)) for line in stdout.splitlines()
-                           if line.strip().startswith('{'))
-        usage_status = adapter.collect_codex(task_id, agent_run_id, stream)['usage']
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        usage_error = 'usage collection unavailable: ' + str(exc)
+    # Finish from the registered worker stream. Full-session sync and
+    # per-response rebinding repeat work and delay publishing the result.
+    collection = usage_stream.tick() or {}
+    worker_sessions = [row for row in collection.get('sessions', [])
+                       if row.get('execution_id') == agent_run_id]
+    bound = any(row.get('had_incremental_usage') for row in worker_sessions)
+    usage_status = 'explicit_native_responses' if bound else 'UNKNOWN'
+    usage_error = next((row['error'] for row in worker_sessions if row.get('error')),
+                       usage_stream.last_error)
     observed = {**metadata, 'pid': child.pid if child else logging.UNKNOWN,
                 'ended_at': ended_at, 'elapsed_seconds': time.monotonic() - timer,
                 'returncode': returncode, 'stdout_sha256': logging.digest(stdout.encode()),
@@ -283,7 +282,6 @@ def run_codex(manager, task_id, agent_run_id, workspace: Path, packet: dict,
     adapter.process_event(task_id, agent_run_id,
                           {**observed, 'spawned': child is not None, 'exited': True,
                            'process_state': 'role_process_finished', 'exit_code': returncode})
-    usage_stream.tick()
     return dict(returncode=returncode, pid=child.pid if child else None,
                 started_at=started_at, ended_at=ended_at, result=result,
                 stdout_path=str(stdout_path), stderr_path=str(stderr_path),

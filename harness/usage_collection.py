@@ -255,7 +255,7 @@ class WorkerStream:
     def tick(self):
         if self.threads:
             try:
-                return poll(self.manager)
+                return poll(self.manager, session_ids=self.threads.copy())
             except (OSError, ValueError) as error:
                 self.last_error = str(error)
         return None
