@@ -1,3 +1,4 @@
+import copy
 import json
 from pathlib import Path
 import tempfile
@@ -76,6 +77,34 @@ class StageReadinessTest(unittest.TestCase):
         issue_id=state['tasks'][p]['returned_issues'][0]
         self.approve('planning',issue_id=issue_id);self.approve('design')
         self.assertEqual(assess(self.root,self.t.read(),'F')['stages'][1]['status'],'PASS')
+
+    def test_dependency_gate_checks_reviewed_replacement(self):
+        from harness.development_tracking import dependency_gate
+
+        self.approve('planning')
+        self.approve('design')
+        self.approve('development_plan')
+        state = self.t.read()
+        task = state['tasks']['CODE']
+        task['dependencies'] = ['development_plan']
+        original = state['tasks']['development_plan']
+        original_review = original['reviews'][-1]['agent_run_id']
+        original['validation_status'][original_review]['state'] = 'RECHECK_REQUIRED'
+
+        with self.assertRaisesRegex(ValueError, 'dependency validation requires recheck'):
+            dependency_gate(state, task)
+        replacement = copy.deepcopy(original)
+        replacement['task_id'] = 'development_plan.R1'
+        replacement['validation_status'][original_review]['state'] = 'CURRENT'
+        state['tasks'][replacement['task_id']] = replacement
+        stage = state['stage_workflows']['F']['stages']['development_plan']
+        stage['task_history'].append(replacement['task_id'])
+        stage['task_id'] = replacement['task_id']
+
+        dependency_gate(state, task)
+        replacement['validation_status'][original_review]['state'] = 'RECHECK_REQUIRED'
+        with self.assertRaisesRegex(ValueError, 'dependency validation requires recheck'):
+            dependency_gate(state, task)
 
     def test_input_edit_invalidates_downstream_without_rewriting_past_results(self):
         for stage in STAGES:self.approve(stage)
