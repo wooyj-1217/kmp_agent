@@ -51,6 +51,8 @@ resume_plan은 현재 근거가 유효한 완료 작업의 skip 목록, 미완�
 rtk proxy python3 .kmp-agent/agent.py task --run-id ORIGINAL_RUN --operation handoff-execution-session --data docs/guard-inputs/session-handoff.json
 ```
 
+`previous_session_id`에는 현재 실행 소유자를 지정한다. 앞서 인계했다면 가장 최근에 실행권을 받은 세션이다. 대상은 `CODEX_THREAD_ID`와 일치하는 현재 네이티브 루트 세션이다.
+
 하네스는 로컬 `lsof`로 이전 세션 원본의 쓰기 핸들이 닫혔고 현재 Codex 세션의 쓰기 핸들이 열려 있는지 확인한다. 두 세션을 같은 호스트에서 관찰할 수 있어야 한다. 이전 세션이 쓰기 핸들을 유지하거나 조회가 불확실하면 인계가 거절된다. 진행 중인 관리 명령·자식 프로세스는 기존 소유권 복구 절차로 정리한다.
 
 인계에는 현재 작업 계획, 체크포인트, 동결 입력, 단계 계약 및 유효한 기존 원본 승인이 필요하다. `execution_session_handed_off` 이벤트에 이전·현재 세션과 같은 시도 ID, 체크포인트, 승인 출처 및 검증 근거를 남긴다. 상위 run을 공유하는 다른 작업의 소유권과 승인 원본은 각 작업에 유지된다.
