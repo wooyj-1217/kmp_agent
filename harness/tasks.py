@@ -80,7 +80,7 @@ class Tasks:
         # cannot consume another reader's shorter ledger-lock deadline.
         with read_barrier(self.root, action=action), state_lock(self.root, self.directory / "state.lock", action):
             state = json.loads(self.path.read_text()) if self.path.exists() else {"schema_version": 1, "tasks": {}, "outbox": []}
-            if self.native_session_id is not None and action not in {'read', 'handoff_execution_session'}:
+            if self.native_session_id is not None and action not in {'read', 'handoff_execution_session', 'register_development_change'}:
                 from harness.session_handoff import require_owner
                 require_owner(state, self.run_id, self.native_session_id, task_id)
             from harness.protected_verification import validate_ledger
@@ -203,6 +203,10 @@ class Tasks:
     def configure_development(self, task_id, baselines, code_paths=None, api_required=False, service_version=None, change_id=None):
         from harness.development_tracking import configure
         return configure(self, task_id, baselines, code_paths, api_required, service_version, change_id)
+
+    def register_development_change(self, **configuration):
+        from harness.deliverables import change
+        return change(self, **configuration, require_plan=True)
 
     def refresh_validation(self):
         return self.read()
@@ -1062,7 +1066,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=logging.ROOT)
     parser.add_argument("--run-id", default=UNKNOWN)
-    parser.add_argument("action", choices=["bind-execution-session", "configure-execution-policy", "configure-task-plan", "open-question", "answer-question", "recover-question", "question-status", "register", "register-execution-plan", "revise-execution-plan", "configure-verification", "configure-completion", "configure-documents", "configure-verification-capabilities", "record-context-maintenance", "configure-development", "refresh-validation", "configure-stage", "configure-stage-workflow", "bind-stage-inputs", "return-to-stage", "configure-delegation", "configure-runtime-limits", "configure-qa", "configure-collection", "collection-report", "integration", "ready", "begin", "submit", "review", "handoff", "checkpoint", "resume", "continue-command-run", "handoff-execution-session", "transition-approved-contract", "recover-contract-transition", "fail", "issue", "route-issue", "resolve-issue", "intervention", "bind-usage", "show"])
+    parser.add_argument("action", choices=["bind-execution-session", "configure-execution-policy", "configure-task-plan", "open-question", "answer-question", "recover-question", "question-status", "register", "register-execution-plan", "revise-execution-plan", "configure-verification", "configure-completion", "configure-documents", "configure-verification-capabilities", "record-context-maintenance", "configure-development", "register-development-change", "refresh-validation", "configure-stage", "configure-stage-workflow", "bind-stage-inputs", "return-to-stage", "configure-delegation", "configure-runtime-limits", "configure-qa", "configure-collection", "collection-report", "integration", "ready", "begin", "submit", "review", "handoff", "checkpoint", "resume", "continue-command-run", "handoff-execution-session", "transition-approved-contract", "recover-contract-transition", "fail", "issue", "route-issue", "resolve-issue", "intervention", "bind-usage", "show"])
     parser.add_argument("--data", type=Path)
     args = parser.parse_args()
     tasks = Tasks(args.root, args.run_id)

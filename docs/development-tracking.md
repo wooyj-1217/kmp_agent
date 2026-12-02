@@ -59,6 +59,9 @@ baseline 값은 검증 실행에 저장된 객체 전체를 그대로 참조한�
 
 ## CR과 기준 갱신
 
+설치 프로젝트에서는 `task --operation register-development-change --run-id RUN --data docs/guard-inputs/development-change.json`으로 CR을 등록한다. 영향 작업은 해당 실행 계획의 작업 ID로 지정한다. 반환된 CR ID를 `configure-development`의 `change_id`에 넣어 기준본을 갱신한다. 현재 원본 승인과 단계 검토는 별도로 검증된다.
+
+
 기존 deliverables.change에 before_baselines/after_baselines를 전달하면 개발 변경 근거를 추가한다. 기준은 종류별 artifact 객체 또는 대상 상대 경로다. 이전 기준은 현재 작업본 경로 대신 기존 frozen artifact 객체를 사용해야 한다. 기존 before(P/D ID), impacts(requirements/screens/checks/tasks), reason, evidence를 유지한다.
 
 추가 입력은 intervention_ids(기존 linked/pending 이벤트 ID), compatibility(COMPATIBLE/BREAKING/UNKNOWN/NOT_APPLICABLE), compatibility_basis, service_version이다. 개입이 없는 변경은 빈 intervention_ids로 선언한다. 영향 작업은 기존 ID 또는 UNKNOWN이다. UNKNOWN은 현재 작업 전체를 보수적으로 재검증 처리한다. checks에는 영향 기준 ID 또는 UNKNOWN을 명시한다. 호환성·근거 누락은 거부하고 SHA 차이로 호환성을 자동 판정하지 않는다. 이전/새 기준은 보존되며 해당 작업 검증은 재검증 필요로 표시한다.

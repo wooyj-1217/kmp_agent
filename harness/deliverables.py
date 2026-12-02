@@ -96,12 +96,25 @@ def reviewed(state, task, passed):
 
 def change(manager, folder, request, reason, before, impacts, evidence,
            intervention_ids=None, before_baselines=None, after_baselines=None,
-           compatibility=None, compatibility_basis=None, service_version=None):
+           compatibility=None, compatibility_basis=None, service_version=None, *, require_plan=False):
     """An explicit request, not automatic detection or approval of product policy."""
     folder = folder_key(manager, folder)
     def operation(state):
         if not request or not reason or set(impacts) != {"requirements", "screens", "checks", "tasks"} or not all(isinstance(v, list) for v in impacts.values()):
             raise ValueError("request, reason and explicit impact lists required")
+        if require_plan:
+            from harness.execution_policy import membership
+            from harness.session_handoff import binding, require_owner
+            task_ids = impacts["tasks"]
+            if (not before_baselines or not after_baselines or not task_ids
+                    or any(tid == "UNKNOWN" or not membership(state, manager.run_id, tid)
+                           for tid in task_ids)):
+                raise ValueError("installed development CR requires baseline maps and explicit affected plan tasks")
+            for tid in task_ids:
+                require_owner(state, manager.run_id, manager.native_session_id, tid)
+                if manager.native_session_id is not None and (binding(state, manager.run_id, tid) or {}).get(
+                        "root_session_id") != manager.native_session_id:
+                    raise ValueError("development CR belongs to a different native root session")
         book = registry(state, folder)
         for version in before:
             find_version(book, version)
@@ -149,7 +162,7 @@ def change(manager, folder, request, reason, before, impacts, evidence,
         if record.get("development_change"):
             manager._event(state, "development_change_registered", state["tasks"][affected[0]], observed=record)
         return copy.deepcopy(record)
-    return manager._mutate("change", operation)
+    return manager._mutate("register_development_change" if require_plan else "change", operation)
 
 
 def restore(manager, folder, version):

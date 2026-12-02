@@ -521,9 +521,9 @@ def _shell(root, state, session, command):
             operation = _option(argv, '--operation', required=False) if action == 'task' else None
             run_id = _option(argv, '--run-id', required=False)
             task_id = _option(argv, '--task-id', required=False)
-            if operation == 'handoff-execution-session' or (
+            if operation in {'handoff-execution-session', 'register-development-change'} or (
                     operation and operation != 'show' and state.get('execution_session_handoffs')):
-                data_path = _option(argv, '--data', required=operation == 'handoff-execution-session')
+                data_path = _option(argv, '--data', required=operation in {'handoff-execution-session', 'register-development-change'})
                 if data_path:
                     data = (Path(root) / data_path).resolve(strict=True)
                     if not data.is_relative_to(Path(root)) or not data.is_file():
@@ -537,7 +537,13 @@ def _shell(root, state, session, command):
                     raise ValueError(f'{operation} belongs to a different native root session')
             if operation not in {'show', 'handoff-execution-session'}:
                 from harness.session_handoff import require_owner
-                require_owner(state, run_id, session, task_id)
+                if operation == 'register-development-change':
+                    for affected in payload['impacts']['tasks']:
+                        if run_id not in _runs(state, session, affected):
+                            raise ValueError('development CR belongs to a different native root session')
+                        require_owner(state, run_id, session, affected)
+                else:
+                    require_owner(state, run_id, session, task_id)
             if action in {'planning','design','development','verification','qa'}:
                 task = state.get('tasks',{}).get(_option(argv,'--task-id'),{})
                 if task.get('work_type') != 'PRODUCT':

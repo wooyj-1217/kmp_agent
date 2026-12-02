@@ -191,5 +191,28 @@ class DevelopmentTracking(unittest.TestCase):
         self.assertEqual(saved['intervention_ids'],args['intervention_ids'])
         self.assertTrue(self.t._valid_artifact(saved['before_baselines']['api']))
 
+    def test_installed_cr_requires_explicit_tasks_in_current_plan(self):
+        from harness.execution_plan import attach_existing
+
+        self.task()
+        self.t.fail('CLIENT', self.t.read()['tasks']['CLIENT']['executions'][0]['agent_run_id'],
+                    'Prepare a baseline correction')
+        old = self.t.read()['tasks']['CLIENT']['development_tracking']['baselines']
+        self.write('api.md', 'corrected API\n')
+        args = dict(folder='feature', request='Correct API', reason='Align with approved API',
+                    before=[], impacts={'requirements': [], 'screens': [], 'checks': ['AC'],
+                                        'tasks': ['CLIENT']},
+                    evidence='api.md', before_baselines=old, after_baselines=self.refs,
+                    compatibility='COMPATIBLE', compatibility_basis='Fixture correction')
+        with self.assertRaisesRegex(ValueError, 'explicit affected plan tasks'):
+            self.t.register_development_change(**args)
+        attach_existing(self.t, ['CLIENT'], 'CORRECT', 'repair_and_recheck',
+                        'Correct baseline', 'api.md', 'Explicit fixture plan')
+        record = self.t.register_development_change(**args)
+        self.t.configure_development('CLIENT', self.refs, ['src'], True, change_id=record['id'])
+        self.assertEqual(record['development_change']['before_baselines'], old)
+        self.assertNotEqual(record['development_change']['after_baselines'], old)
+
+
 if __name__ == '__main__':
     unittest.main()
