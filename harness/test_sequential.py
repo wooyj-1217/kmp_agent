@@ -230,7 +230,11 @@ class TemporaryProjectCLI(unittest.TestCase):
         self.expected_installation_mode = 'installed'
         self._installed_command_flow(transition=True, preflight_retry=True, upgrade=upgrade)
 
-    def _installed_command_flow(self, transition=False, preflight_retry=False, upgrade=None):
+    def test_native_session_handoff_installed_command_flow(self):
+        self._installed_command_flow(session_handoff=True)
+
+    def _installed_command_flow(self, transition=False, preflight_retry=False, upgrade=None,
+                                session_handoff=False):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve() / "applied project"
             root.mkdir()
@@ -300,6 +304,12 @@ runpy.run_path(entry, run_name='__main__')
 """ % str(root/'.harness/slow-preflight')
                 text=text.replace("runpy.run_path(entry,run_name='__main__')", injection)
                 shim.write_text(text)
+            if session_handoff:
+                injection = """patch('harness.session_handoff._writer_evidence', return_value={
+    'method': 'synthetic local observation', 'previous_writer_pids': [],
+    'destination_writer_pid': 200}).start()
+runpy.run_path(entry,run_name='__main__')"""
+                shim.write_text(shim.read_text().replace("runpy.run_path(entry,run_name='__main__')", injection))
             def cli(action, expected_exit=0, payload=None, **options):
                 argv = ["rtk", "proxy", sys.executable, '-B',str(shim),str(root / ".kmp-agent/agent.py"), action]
                 for name, value in options.items():
@@ -448,6 +458,32 @@ runpy.run_path(entry, run_name='__main__')
                         task('checkpoint',dict(task_id='T',agent_run_id=run['agent_run_id'],
                             reason='Synthetic handoff after authorized implementation',checkpoint='input.md'))
                     cli('finish',run_id=run_id,result='Synthetic blocked/handoff',end_reason='handoff')
+                    if session_handoff:
+                        previous_session = session
+                        session = '00000000-0000-4000-8000-000000000713'
+                        store = native.parent / 'sessions'
+                        store.mkdir()
+                        destination = store / ('rollout-' + session + '.jsonl')
+                        destination.write_text(json.dumps({'type': 'session_meta', 'payload': {
+                            'id': session, 'source': 'cli', 'cwd': str(root)}}) + '\n')
+                        env['CODEX_THREAD_ID'] = session
+                        env['CODEX_HOME'] = str(native.parent)
+                        handoff_input = root / '.harness' / 'handoff.json'
+                        handoff_input.write_text(json.dumps(dict(
+                            task_id='T', agent_run_id=run['agent_run_id'], previous_session_id=previous_session,
+                            root_session_id=session, root_session_path=str(destination),
+                            reason='New session continuing the approved attempt', evidence='input.md')))
+                        handoff_cmd = (f'python3 .kmp-agent/agent.py task --run-id {run_id}'
+                                       ' --operation handoff-execution-session --data .harness/handoff.json')
+                        self.assertEqual(cli('guard', payload=json.dumps(dict(
+                            hook_event_name='PreToolUse', cwd=str(root), session_id=session,
+                            tool_name='exec_command', tool_input={'cmd': handoff_cmd}))), {})
+                        handoff = cli('task', run_id=run_id, operation='handoff-execution-session',
+                                      data=handoff_input)
+                        self.assertEqual(handoff['attempt_id'], run['attempt_id'])
+                        self.assertEqual(handoff['from']['root_session_id'], previous_session)
+                        self.assertEqual(handoff['to']['root_session_id'], session)
+                        self.assertEqual(handoff['task_state'], 'BLOCKED')
                     task('resume',dict(task_id='T',agent_run_id=run['agent_run_id'],decision='input.md'))
                     blocked = cli('command',expected_exit=1,run_id=run_id,task_id='T',
                         agent_run_id=run['agent_run_id'],attempt_id=run['attempt_id'],command_name='build')
@@ -470,6 +506,10 @@ runpy.run_path(entry, run_name='__main__')
                     continuation = task('continue-command-run',dict(task_id='T',agent_run_id=run['agent_run_id'],
                         previous_run_id=run_id,reason='Continue the same approved build/test attempt',evidence='input.md'))
                     command_run_id = continuation['command_run_id']
+                    if session_handoff:
+                        # The guard scopes shared run authority to the requested task.
+                        (root / 'docs/guard-inputs/continuation.json').parent.mkdir(parents=True, exist_ok=True)
+                        (root / 'docs/guard-inputs/continuation.json').write_text(json.dumps({'task_id': 'T'}))
                     continuation_cmd = 'python3 .kmp-agent/agent.py task --run-id ' + run_id + ' --operation continue-command-run --data docs/guard-inputs/continuation.json'
                     self.assertEqual(evaluate(root,dict(hook_event_name='PreToolUse',cwd=str(root),
                         session_id=session,tool_name='exec_command',tool_input={'cmd':continuation_cmd})),{})
@@ -518,6 +558,15 @@ runpy.run_path(entry, run_name='__main__')
                 ]
                 self.assertTrue(execution.get('command_prelaunch_aborts'), diagnostics)
                 flag.unlink()
+            if session_handoff:
+                identity = env.pop('CODEX_THREAD_ID')
+                try:
+                    denied = cli('command', expected_exit=1, run_id=command_run_id, task_id='T',
+                                 agent_run_id=run['agent_run_id'], attempt_id=run['attempt_id'],
+                                 command_name='build')
+                finally:
+                    env['CODEX_THREAD_ID'] = identity
+                self.assertIn('different native root session after handoff', denied['cause'])
             command_run_ids = []
             for name in ('build','test'):
                 command = 'python3 .kmp-agent/agent.py command --run-id ' + command_run_id + ' --task-id T --agent-run-id ' + run['agent_run_id'] + ' --attempt-id ' + run['attempt_id'] + ' --command-kind ' + name + " --argv-json '" + json.dumps(build_argv if name=='build' else test_argv) + "'"
@@ -586,7 +635,8 @@ runpy.run_path(entry, run_name='__main__')
             self.assertTrue((root / ".harness/logs/sequential-coverage.json").is_file())
             self.assertEqual(execution["harness"]["value"]["mode"], getattr(self, "expected_installation_mode", "development"))
             refused=cli("finish",expected_exit=1,run_id=run_id,result="synthetic command observed, no QA claim")
-            self.assertIn("not officially DONE",refused["cause"])
+            expected = 'different native root session after handoff' if session_handoff else 'not officially DONE'
+            self.assertIn(expected, refused["cause"])
             bootstrap.install(root, development=ROOT, update=True)
             self.assertEqual((root / seq.SETTINGS).read_bytes(), settings_before)
 

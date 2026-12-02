@@ -26,8 +26,8 @@ class CommandRunContinuationTests(unittest.TestCase):
     write_code = Authority.write_code
 
     parent_has_log = True
-
-    def setUp(self):
+    def setUp(self, *, request_type='HARNESS_IMPROVEMENT', procedure='local_change_validation',
+              work_type='HARNESS_IMPROVEMENT', role='improvement'):
         temporary = tempfile.TemporaryDirectory(); self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.native = self.root / '.harness/native/session.jsonl'
@@ -44,21 +44,21 @@ class CommandRunContinuationTests(unittest.TestCase):
         self.git('-c','user.name=Synthetic','-c','user.email=synthetic@example.invalid',
                  'commit','-qm','Synthetic source basis')
         self.logger = Logger(self.root)
-        self.parent = (self.logger.start('HARNESS_IMPROVEMENT', 'improvement', 'Synthetic lifecycle')
+        self.parent = (self.logger.start(work_type, role, 'Synthetic lifecycle')
                        if self.parent_has_log else 'synthetic-plan-run')
         self.m = Tasks(self.root, self.parent)
-        register(self.m, 'HARNESS_IMPROVEMENT', 'local_change_validation', 'Synthetic whole flow',
-            [dict(feature_id='F',task_id='T',role='improvement',title='Synthetic',scope='src only',
+        register(self.m, request_type, procedure, 'Synthetic whole flow',
+            [dict(feature_id='F',task_id='T',role=role,title='Synthetic',scope='src only',
                   criteria=[dict(id='C',required=True)],inputs=['scope.md'],max_attempts=3,
-                  work_type='HARNESS_IMPROVEMENT',execution_scope='code_implementation')], 'scope.md')
+                  work_type=work_type,execution_scope='code_implementation')], 'scope.md')
         self.m.configure_development('T', {'planning':'scope.md'}, code_paths=['src'])
         self.m.configure_execution_policy(str(self.native), self.session)
         fields = dict(completion_criteria=['Commands observed'], inputs=['scope.md'],
                       outputs=['src/First.kt'], verification=['Build and test subprocesses'])
-        self.m.configure_task_plan('T',dict(version=1,owner='improvement',whole_plan_task_id='T',
+        self.m.configure_task_plan('T',dict(version=1,owner=role,whole_plan_task_id='T',
             steps=[dict(id='S',action='Implement and verify',**fields)],**fields),'Synthetic plan')
         self.q = self.question(); self.approve(self.q)
-        self.m.ready('T'); self.run = self.m.begin('T', 'improvement')
+        self.m.ready('T'); self.run = self.m.begin('T', role)
         self.write_code()
 
     def git(self, *args):

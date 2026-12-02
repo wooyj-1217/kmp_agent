@@ -49,11 +49,12 @@ def _state(root):
     return state
 
 
-def _runs(state, session_id):
+def _runs(state, session_id, task_id=None):
     if not isinstance(session_id, str) or not session_id or session_id == 'UNKNOWN':
         raise ValueError('exact native session required')
-    return {run for run, binding in state.get('execution_policy_bindings', {}).items()
-            if binding.get('root_session_id') == session_id}
+    from harness.session_handoff import binding
+    return {run for run in state.get('execution_policy_bindings', {})
+            if binding(state, run, task_id)['root_session_id'] == session_id}
 
 
 def _members(state, runs):
@@ -66,7 +67,10 @@ def _members(state, runs):
 
 
 def active(root, state, session_id, task_id=None):
-    runs = _runs(state, session_id)
+    from harness.session_handoff import binding
+    runs = _runs(state, session_id, task_id)
+    runs.update(transfers[-1]['run_id'] for transfers in state.get('execution_session_handoffs', {}).values()
+                if transfers[-1]['to']['root_session_id'] == session_id)
     if not runs:
         raise ValueError('native session has no bound execution plan; use task --operation bind-execution-session')
     candidates = []
@@ -77,7 +81,9 @@ def active(root, state, session_id, task_id=None):
         if task.get('state') != 'IN_PROGRESS' or development_tracking.execution_scope(task) != 'code_implementation':
             rejected.append(task['task_id']+': state='+str(task.get('state'))+', scope='+development_tracking.execution_scope(task)+'; use task ready/begin after configuring development')
             continue
-        works = [r for r in task.get('executions', []) if r.get('kind') == 'work' and not r.get('ended_at') and r.get('run_id') in runs]
+        works = [r for r in task.get('executions', []) if r.get('kind') == 'work'
+                 and not r.get('ended_at') and r.get('run_id') in runs
+                 and (binding(state, r['run_id'], task['task_id']) or {}).get('root_session_id') == session_id]
         if len(works) != 1:
             rejected.append(task['task_id']+': expected one open work execution in the bound run; use task begin or resume')
             continue
@@ -513,9 +519,25 @@ def _shell(root, state, session, command):
         state = state if state is not None else _state(root)
         if action in MANAGEMENT:
             operation = _option(argv, '--operation', required=False) if action == 'task' else None
+            run_id = _option(argv, '--run-id', required=False)
+            task_id = _option(argv, '--task-id', required=False)
+            if operation == 'handoff-execution-session' or (
+                    operation and operation != 'show' and state.get('execution_session_handoffs')):
+                data_path = _option(argv, '--data', required=operation == 'handoff-execution-session')
+                if data_path:
+                    data = (Path(root) / data_path).resolve(strict=True)
+                    if not data.is_relative_to(Path(root)) or not data.is_file():
+                        raise ValueError('task input must be a file inside the product project')
+                    payload = json.loads(data.read_text())
+                    task_id = payload.get('task_id', task_id)
+                    if operation == 'handoff-execution-session' and payload['root_session_id'] != session:
+                        raise ValueError('handoff destination must match the current native hook session')
             if operation in {'continue-command-run', 'transition-approved-contract', 'recover-contract-transition'}:
-                if _option(argv,'--run-id') not in _runs(state,session):
+                if _option(argv, '--run-id') not in _runs(state, session, task_id):
                     raise ValueError(f'{operation} belongs to a different native root session')
+            if operation not in {'show', 'handoff-execution-session'}:
+                from harness.session_handoff import require_owner
+                require_owner(state, run_id, session, task_id)
             if action in {'planning','design','development','verification','qa'}:
                 task = state.get('tasks',{}).get(_option(argv,'--task-id'),{})
                 if task.get('work_type') != 'PRODUCT':
@@ -530,7 +552,7 @@ def _shell(root, state, session, command):
             return
         if action == 'command':
             run, task_id = _option(argv,'--run-id'), _option(argv,'--task-id')
-            if run not in _runs(state,session):
+            if run not in _runs(state,session,task_id):
                 raise ValueError('command belongs to a different native session; bind-execution-session for the actual run')
             explicit = _option(argv, '--argv-json', required=False)
             name = _option(argv, '--command-name', required=False)
@@ -573,7 +595,8 @@ def authorize_command(root, state, task_id, argv, run_id=None, *, records=None):
         from harness.command_runs import linked
         if not linked(root,state,task,works[0],run_id,records=records):
             raise ValueError('installed product command run differs from active execution')
-    session = state.get('execution_policy_bindings',{}).get(run,{}).get('root_session_id')
+    from harness.session_handoff import binding
+    session = (binding(state, run, task_id) or {}).get('root_session_id')
     _, selected = active(root,state,session,task_id=task_id)
     if selected['task_id'] != task_id:
         raise ValueError('installed command task differs from native active execution')

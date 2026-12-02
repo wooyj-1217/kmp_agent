@@ -1,6 +1,7 @@
 """Project entry points for a pinned installation or explicit local development."""
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -23,7 +24,7 @@ def main():
     parser.add_argument("--task-id")
     parser.add_argument("--run-id", default="UNKNOWN")
     parser.add_argument("--tracking-settings", type=Path, help="One-time project modules/commands JSON, reused after init")
-    parser.add_argument("--operation", choices=["register", "register-execution-plan", "revise-execution-plan", "configure-execution-policy", "bind-execution-session", "configure-task-plan", "open-question", "answer-question", "recover-question", "question-status", "resolve-issue", "configure-completion", "configure-documents", "configure-verification-capabilities", "record-context-maintenance", "configure-usage-context", "configure-development", "configure-stage", "configure-stage-workflow", "bind-stage-inputs", "return-to-stage", "configure-delegation", "configure-runtime-limits", "configure-qa", "configure-collection", "integration", "ready", "begin", "submit", "review", "handoff", "checkpoint", "resume", "continue-command-run", "transition-approved-contract", "recover-contract-transition", "fail", "bind-usage", "show"])
+    parser.add_argument("--operation", choices=["register", "register-execution-plan", "revise-execution-plan", "configure-execution-policy", "bind-execution-session", "configure-task-plan", "open-question", "answer-question", "recover-question", "question-status", "resolve-issue", "configure-completion", "configure-documents", "configure-verification-capabilities", "record-context-maintenance", "configure-usage-context", "configure-development", "configure-stage", "configure-stage-workflow", "bind-stage-inputs", "return-to-stage", "configure-delegation", "configure-runtime-limits", "configure-qa", "configure-collection", "integration", "ready", "begin", "submit", "review", "handoff", "checkpoint", "resume", "continue-command-run", "handoff-execution-session", "transition-approved-contract", "recover-contract-transition", "fail", "bind-usage", "show"])
     parser.add_argument("--data", type=Path)
     parser.add_argument("--agent-run-id", default="UNKNOWN")
     parser.add_argument("--attempt-id", default="UNKNOWN")
@@ -95,6 +96,10 @@ def main():
             from harness.tasks import Tasks
             from harness.logging import Logger, resolve_session
             logger = Logger(target)
+            if args.action == "finish":
+                from harness.product_guard import _state
+                from harness.session_handoff import require_owner
+                require_owner(_state(target), args.run_id, os.getenv("CODEX_THREAD_ID"), args.task_id)
             if args.action in {"task", "command", "start", "finish"}:
                 source = resolve_session()
                 if source is not None:
@@ -102,7 +107,7 @@ def main():
             if args.action == "task":
                 if not args.operation or (args.operation != "show" and not args.data):
                     raise ValueError("task requires --operation and --data JSON (except show)")
-                tasks = Tasks(target, args.run_id)
+                tasks = Tasks(target, args.run_id, native_session_id=os.getenv("CODEX_THREAD_ID", ""))
                 result = tasks.report() if args.operation == "show" else getattr(tasks, args.operation.replace("-", "_"))(**json.loads(args.data.read_text()))
             elif args.action in {"usage-register", "usage-poll"}:
                 from harness.usage_collection import register, poll
@@ -137,7 +142,8 @@ def main():
             else:
                 command_exit = logger.command(args.run_id, json.loads(args.argv_json) if args.argv_json else None,
                     args.task_id or "UNKNOWN", args.agent_run_id, args.attempt_id, args.command_kind, args.command_name, preflight_timeout=args.preflight_timeout,
-                    verification=json.loads(args.data.read_text()) if args.data else None)
+                    verification=json.loads(args.data.read_text()) if args.data else None,
+                    native_session_id=os.getenv("CODEX_THREAD_ID", ""))
                 result = {"returncode": command_exit}
         elif args.action in {"planning", "design", "development", "verification", "qa"}:
             manifest = bootstrap.read(target / bootstrap.MANIFEST)
@@ -146,6 +152,9 @@ def main():
             if not args.task_id:
                 raise ValueError("role execution requires --task-id")
             bootstrap.validate(ROOT, manifest["commit"] if manifest["mode"] == "installed" else None)
+            from harness.product_guard import _state
+            from harness.session_handoff import require_owner
+            require_owner(_state(target), args.run_id, os.getenv("CODEX_THREAD_ID"), args.task_id)
             roles = bootstrap.load(ROOT / "harness/roles.py", "selected_role_entry")
             result = roles.Roles(target, args.run_id).execute(args.task_id, "verification" if args.action=="qa" else args.action,
                 json.loads(args.worker) if args.worker else None, args.timeout)
