@@ -78,6 +78,9 @@ digest는 `harness.decisions.digest`의 canonical JSON SHA-256이다. event/resp
 
 `open_question(..., supersedes_question_id=...)`은 같은 root/run/purpose/직접 대상 task ID 집합과 이전 `decision_contract` digest를 고정해 새 질문을 만든다. typed 여부와 관계없이 대체 질문에는 전체 동결 질문에 연결된 native 선택 근거와 `approve` 선택이 필요하다. 구조화 UI 또는 [검증된 텍스트 경로](#선택-ui가-응답하지-않을-때의-네이티브-텍스트-선택)만 사용한다. 새 질문이 OPEN·무효·거절이면 기존 대기는 유지한다. `decisions.resolved_answer()`만 합법적인 대체 체인을 따라 새 receipt를 반환하며, 서로 모호한 대체 분기는 거부한다. 소비자는 고정된 옛 질문 ID에서 이 체인을 따라도 현재 purpose/subject/artifacts/task를 정확히 다시 비교한다. 과거 질문·답변을 덮어쓰거나 옛 근거 자체를 유효하게 복원하지 않는다.
 
+이미 승인된 문서 결정에 구현 작업이 잘못 포함된 경우 `open-question`에 `supersedes_question_id`와 `scope_correction_reason`을 지정하고 `affected_task_ids`에는 남겨 둘 작업만 넣는다. 현재 실행의 네이티브 소유자가 원래 계획의 작업을 대상으로 요청한다. 목적·주제·승인 파일은 기존 결정과 같아야 하며, 요구사항 계보 승인과 단계 승인은 기존 대체 절차를 따른다. 새 네이티브 승인 전에는 기존 대기가 유지된다. 승인 후 `approval_scope_corrected` 이벤트에서 원래 대상·정정 대상·이유·응답 출처를 확인할 수 있다.
+
+
 일반 untyped 질문은 입력 bytes를 고정하며 출력은 명시한 artifact만 포함한다. typed 질문의 대상에 `development_tracking`이 있으면 `capture()`의 코드 상태 digest도 개설 계약에 보존하고 prompt의 `task_basis_sha256`가 해당 대상을 묶는다. 기본적으로 내용·파일 모드·범위·HEAD 변경은 재승인이 필요하다. 아래 `requirement_lineage`만 구현 진행과 원본 권한을 구분한다. 과거 일반 질문의 native 출처를 typed purpose나 `HUMAN_APPROVAL`로 승격하지 않는다.
 
 ### 원본 권한 승인과 구현 진행
