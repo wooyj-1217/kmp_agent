@@ -89,7 +89,7 @@ class StageReadinessTest(unittest.TestCase):
         task['dependencies'] = ['development_plan']
         original = state['tasks']['development_plan']
         original_review = original['reviews'][-1]['agent_run_id']
-        original['validation_status'][original_review]['state'] = 'RECHECK_REQUIRED'
+        original.setdefault('validation_status', {})[original_review] = {'state': 'RECHECK_REQUIRED'}
 
         with self.assertRaisesRegex(ValueError, 'dependency validation requires recheck'):
             dependency_gate(state, task)
