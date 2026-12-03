@@ -20,6 +20,8 @@
 
 `task resume`는 기존 활성 작업·`agent_run_id`·`attempt_id`를 이어가며 상위 로거의 `run_finished`를 취소하지 않는다. 상위 로거가 이미 종료됐다면, 재개 후 아래의 명시적 `continue-command-run`을 사용해 새 **명령 로그 run**을 연결한다. 공식 task 명령은 v0.4.11부터 지원한다.
 
+새 Codex 세션에서 이어갈 때는 [실행권 인계](interruption-recovery.md#새-codex-세션에-실행권-인계)를 먼저 수행한다.
+
 `docs/guard-inputs/command-continuation.json` 예시:
 
 ```json

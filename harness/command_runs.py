@@ -4,6 +4,7 @@ from pathlib import Path
 import uuid
 
 from harness.decisions import _task_basis, digest, native_records
+from harness.session_handoff import binding as session_binding, history as session_history
 
 
 def _scope(root, state, task):
@@ -92,7 +93,13 @@ def linked(root, state, task, execution, command_run_id, *, historical=False, re
             continue
         if not historical:
             bindings = state.get('execution_policy_bindings', {})
-            if (bindings.get(execution['run_id']) != link.get('root_binding')
+            original = bindings.get(execution['run_id'])
+            transfers = session_history(state, execution)
+            allowed = [original]
+            if transfers and transfers[0]['from'] == original:
+                allowed.extend(transfer['to'] for transfer in transfers)
+            if (link.get('root_binding') not in allowed
+                    or (transfers and transfers[0]['from'] != original)
                     or bindings.get(command_run_id) != link.get('root_binding')
                     or digest(_scope(root, state, task)) != link.get('scope_sha256')):
                 return False
@@ -130,11 +137,12 @@ def continue_run(manager, task_id, agent_run_id, previous_run_id, reason, eviden
             reason_blocked = stage_gate(manager, state, task)
             if reason_blocked:
                 raise ValueError(reason_blocked)
-            binding = state.get('execution_policy_bindings', {}).get(manager.run_id)
-            if not binding:
+            original = state.get('execution_policy_bindings', {}).get(manager.run_id)
+            if not original:
                 raise ValueError('continuation requires the original immutable native root binding')
+            binding = session_binding(state, manager.run_id, task_id)
             native_records(binding['root_session_path'], binding['root_session_id'])
-            if run.get('execution_contract') and any(run['execution_contract'].get(k) != binding[k]
+            if run.get('execution_contract') and any(run['execution_contract'].get(k) != original[k]
                     for k in ('root_session_path', 'root_session_id')):
                 raise ValueError('execution native root binding changed')
             if run.get('process_owner'):

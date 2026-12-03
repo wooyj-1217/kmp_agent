@@ -210,6 +210,44 @@ class LineageApprovalProgressTests(unittest.TestCase):
         self.assertEqual(pending(self.m.read(), 'T'), [])
         self.assertEqual(self.m.read()['required_questions']['OLD'], old_answer)
 
+    def test_scope_correction_removes_only_explicit_tasks_after_native_approval(self):
+        from harness.decisions import resolved_answer
+
+        self.m.register('F', 'DOC', 'planning', 'Document', 'docs',
+                        [{'id': 'D', 'required': True}], ['scope.md'],
+                        work_type='HARNESS_IMPROVEMENT', execution_scope='documentation')
+        fields = dict(
+            options=[{'id': 'approve', 'label': 'Approve this exact scope'},
+                     {'id': 'reject', 'label': 'Reject'}],
+            approval_purpose='documentation_correction',
+            approval_subject={'document': 'technical.md'},
+            approval_artifacts=['technical.md'])
+        original = self.m.open_question('ORIGINAL', 'Approve the document change', ['T', 'DOC'], **fields)
+        self.approve(original)
+        before = copy.deepcopy(self.m.read()['required_questions']['ORIGINAL'])
+        with self.assertRaisesRegex(ValueError, 'preserve affected tasks'):
+            self.m.open_question('INVALID', 'Remove implementation', ['DOC'],
+                                 supersedes_question_id='ORIGINAL', **fields)
+        with self.assertRaisesRegex(ValueError, 'strictly fewer tasks'):
+            self.m.open_question('INVALID', 'Keep both tasks', ['T', 'DOC'],
+                                 supersedes_question_id='ORIGINAL',
+                                 scope_correction_reason='Documentation only', **fields)
+        self.write_code()
+        correction = self.m.open_question('CORRECTION', 'Remove implementation from document approval',
+                                          ['DOC'], supersedes_question_id='ORIGINAL',
+                                          scope_correction_reason='Documentation only', **fields)
+        self.assertIn('ORIGINAL', pending(self.m.read(), 'T'))
+        self.approve(correction)
+        self.write_code(content='val first = 2\n')
+        state = self.m.read()
+        self.assertEqual(pending(state, 'T'), [])
+        self.assertEqual(pending(state, 'DOC'), [])
+        self.assertEqual(state['required_questions']['ORIGINAL'], before)
+        receipt = resolved_answer(state, 'ORIGINAL', root=self.root)
+        self.assertEqual(receipt['task_ids'], ['DOC'])
+        self.assertEqual(receipt['supersession_trace'][0]['scope_correction']['before'], ['DOC', 'T'])
+        self.assertTrue(any(e['event_type'] == 'approval_scope_corrected' for e in self.m.logger.read()))
+
     def test_explicit_implementation_artifact_is_not_exempt_from_frozen_bytes(self):
         self.write_code()
         q = self.m.open_question('Q', 'Approve an explicitly frozen source file', ['T'],

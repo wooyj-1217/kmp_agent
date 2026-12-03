@@ -372,20 +372,24 @@ class Logger:
 
     def command(self, run_id, command=None, task_id=UNKNOWN, agent_run_id=UNKNOWN,
                 attempt_id=UNKNOWN, command_kind=UNKNOWN, command_name=None,
-                preflight_timeout=60, verification=None):
+                preflight_timeout=60, verification=None, *, native_session_id=None):
         sys.path.insert(0, str(ROOT))
         from harness.command_preflight import Preflight
         with Preflight(self.root, preflight_timeout):
             return self._command(run_id, command, task_id, agent_run_id, attempt_id,
-                                 command_kind, command_name, verification)
+                                 command_kind, command_name, verification, native_session_id)
 
     def _command(self, run_id, command=None, task_id=UNKNOWN, agent_run_id=UNKNOWN,
-                 attempt_id=UNKNOWN, command_kind=UNKNOWN, command_name=None, verification=None):
+                 attempt_id=UNKNOWN, command_kind=UNKNOWN, command_name=None, verification=None,
+                 native_session_id=None):
         from harness.command_preflight import current, stage, PreflightTimeout
         budget = current()
         state_path = self.root / '.harness/tasks/tasks.yaml'
         with stage('task_state'):
             policy_state = json.loads(state_path.read_text()) if state_path.exists() else {}
+            if native_session_id is not None:
+                from harness.session_handoff import require_owner
+                require_owner(policy_state, run_id, native_session_id, task_id)
         if policy_state.get('execution_policy') and task_id not in policy_state.get('tasks', {}):
             raise ValueError('strict managed commands require an explicit planned task')
         with stage('run_state'):
@@ -401,10 +405,10 @@ class Logger:
         from harness.process_ownership import current_lease
         if current_lease(self.root, task_id):
             from harness.tasks import Tasks
-            managed = Tasks(self.root, execution_run_id)
+            managed = Tasks(self.root, execution_run_id, native_session_id=native_session_id)
         if policy_state.get('execution_policy'):
             from harness.tasks import Tasks
-            managed = Tasks(self.root, execution_run_id)
+            managed = Tasks(self.root, execution_run_id, native_session_id=native_session_id)
             with stage('dispatch'):
                 managed.require_dispatch(task_id)
         with stage('run_context'):
@@ -453,7 +457,8 @@ class Logger:
                     return child.returncode or 1
                 watch.check()
                 result = self.command(run_id, argv, task_id, agent_run_id, attempt_id,
-                                      'integration', preflight_timeout=budget.timeout)
+                                      'integration', preflight_timeout=budget.timeout,
+                                      native_session_id=native_session_id)
                 if result:
                     return result
             return 0

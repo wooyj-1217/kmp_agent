@@ -31,6 +31,34 @@ recover는 원본을 한 번 메모리에 읽어 기존 sync로 가져오고, �
 원본 ID가 다른 두 턴을 같은 하네스 run_id에 연결하는 것이며 기존 실행 ID·단계 ID를 새로 만들지 않는다. 이미 종료된 실행에도 과거 증거를 추가할 수 있지만 종료 시각을 변경하거나 다시 열지 않는다.
 resume_plan은 현재 근거가 유효한 완료 작업의 skip 목록, 미완료 상태, 재검증 이유와 별도 recovery 판정을 반환한다. 현재 상태를 읽은 시각을 함께 남기며 과거 시점의 상태인 것처럼 표현하지 않는다. 이 조회는 작업 실행·상태 수정을 수행하지 않는다. recover-tasks와 resume-task는 별도 명시 호출이며 [실행 복구 계약](recovery-contract.md)의 소유권·checkpoint·승인 조건을 적용한다.
 
+## 새 Codex 세션에 실행권 인계
+
+이전 Codex 세션을 닫은 뒤 같은 제품 루트에서 새 세션을 연다. 원래 실행의 run ID를 지정하고, 제품의 `docs/guard-inputs/session-handoff.json`에 다음 입력을 기록한다.
+
+```json
+{
+  "task_id": "IMPLEMENT",
+  "agent_run_id": "ORIGINAL_AGENT_RUN",
+  "previous_session_id": "PREVIOUS_CODEX_SESSION_UUID",
+  "root_session_id": "CURRENT_CODEX_SESSION_UUID",
+  "root_session_path": "/absolute/path/to/current/native/rollout.jsonl",
+  "reason": "기존 승인과 체크포인트로 구현 이어가기",
+  "evidence": "docs/guard-inputs/session-handoff.json"
+}
+```
+
+```sh
+rtk proxy python3 .kmp-agent/agent.py task --run-id ORIGINAL_RUN --operation handoff-execution-session --data docs/guard-inputs/session-handoff.json
+```
+
+`previous_session_id`에는 현재 실행 소유자를 지정한다. 앞서 인계했다면 가장 최근에 실행권을 받은 세션이다. 대상은 `CODEX_THREAD_ID`와 일치하는 현재 네이티브 루트 세션이다.
+
+하네스는 로컬 `lsof`로 이전 세션 원본의 쓰기 핸들이 닫혔고 현재 Codex 세션의 쓰기 핸들이 열려 있는지 확인한다. 두 세션을 같은 호스트에서 관찰할 수 있어야 한다. 이전 세션이 쓰기 핸들을 유지하거나 조회가 불확실하면 인계가 거절된다. 진행 중인 관리 명령·자식 프로세스는 기존 소유권 복구 절차로 정리한다.
+
+인계에는 현재 작업 계획, 체크포인트, 동결 입력, 단계 계약 및 유효한 기존 원본 승인이 필요하다. `execution_session_handed_off` 이벤트에 이전·현재 세션과 같은 시도 ID, 체크포인트, 승인 출처 및 검증 근거를 남긴다. 상위 run을 공유하는 다른 작업의 소유권과 승인 원본은 각 작업에 유지된다.
+
+인계 후 `BLOCKED`이면 원래 run과 작업 시도를 지정해 `resume`을 호출한다. 최신 명령 로그가 열려 있으면 그 로그 ID로 명령을 이어간다. 종료됐다면 아래 절차의 `continue-command-run`으로 새 명령 로그를 연결한다.
+
 ## 작업은 재개됐지만 상위 명령 run이 종료된 경우
 
 `run already finished`이면 기존 `run_finished`를 지우거나 원장을 편집하지 않는다. 작업이 `BLOCKED`이면 기존 checkpoint와 승인으로 복구해 `IN_PROGRESS`로 돌아간다. 이미 `IN_PROGRESS`라면 기존 열린 work 실행을 사용한다. 이어서 [명령 로그 연결](execution-policy.md#종료된-상위-실행-뒤-명령-로그-이어가기)의 `continue-command-run`을 원래 task run에서 호출한다. 새 명령 로그 ID에 기존 task/agent/attempt ID를 함께 제공해 빌드·테스트를 실행한다. 같은 work 시도를 보존하는 연결이며 새 시도·재승인·자동 제품 재개가 아니다. 실행 소유권이 불확실하면 별도의 기존 복구부터 수행한다. 이 경로는 v0.4.11부터 지원한다.

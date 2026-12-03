@@ -148,19 +148,24 @@ def dependency_closure(state, initial):
             return affected
 
 
+def question_scope(state, question):
+    contract = question.get('decision_contract') or {}
+    roots = set()
+    for field in (question.get('propagated_task_ids'), question.get('affected_task_ids'),
+                  contract.get('affected_task_ids')):
+        if isinstance(field, list) and all(isinstance(task, str) for task in field):
+            roots.update(field)
+    # Broken scopes remain fail-closed for every task.
+    return dependency_closure(state, roots) if roots else set(state['tasks'])
+
+
 def pending_scopes(state, task_id=None):
     """Validate each relevant question once per query; never cache approvals."""
     from harness.decisions import is_superseded, validate_answer, native_record_batch
     result = {}
     with native_record_batch():
         for qid, q in state.get('required_questions', {}).items():
-            contract = q.get('decision_contract') or {}
-            roots = set()
-            for field in (q.get('propagated_task_ids'), q.get('affected_task_ids'), contract.get('affected_task_ids')):
-                if isinstance(field, list) and all(isinstance(t, str) for t in field):
-                    roots.update(field)
-            # Broken scopes remain fail-closed for every task.
-            affected = dependency_closure(state, roots) if roots else set(state['tasks'])
+            affected = question_scope(state, q)
             if task_id is not None and task_id not in affected:
                 continue
             if is_superseded(state, q):

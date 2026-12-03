@@ -139,7 +139,7 @@ def _approval_suffix(purpose, subject, artifacts, task_ids, supersedes=None, tas
 
 
 def _replacement_binding(state, q, previous_id):
-    """Only explicitly bound, same-scope new questions may replace old ones."""
+    """Bind replacements to the frozen predecessor and enforce scope rules."""
     previous = state['required_questions'][previous_id]
     old = previous.get('decision_contract')
     new = q['decision_contract']
@@ -156,8 +156,21 @@ def _replacement_binding(state, q, previous_id):
         raise ValueError('superseded question identity/scope changed')
     if previous_id == q['id'] or previous['run_id'] != q['run_id']:
         raise ValueError('supersession requires a different question in the same run')
-    if any(old.get(k) != new.get(k) for k in ('root', 'purpose', 'affected_task_ids')):
-        raise ValueError('supersession must preserve root, purpose and affected tasks')
+    if any(old.get(k) != new.get(k) for k in ('root', 'purpose')):
+        raise ValueError('supersession must preserve root and purpose')
+    scope = new.get('scope_correction')
+    if scope is None:
+        if old['affected_task_ids'] != new['affected_task_ids']:
+            raise ValueError('supersession must preserve affected tasks')
+    else:
+        before, after = set(old['affected_task_ids']), set(new['affected_task_ids'])
+        if (not after or not after < before or not old.get('purpose')
+                or old['purpose'] == 'requirement_lineage' or old['purpose'].startswith('stage:')
+                or old['subject'] != new['subject'] or old['artifacts'] != new['artifacts']
+                or (previous.get('answer') or {}).get('option', {}).get('id') != 'approve'
+                or scope.get('before') != sorted(before) or scope.get('after') != sorted(after)
+                or not isinstance(scope.get('reason'), str) or not scope['reason'].strip()):
+            raise ValueError('scope correction requires a previously approved decision and strictly fewer tasks with identical subject and artifacts')
     seen = {q['id']}
     cursor = previous
     while cursor is not None:
@@ -166,7 +179,10 @@ def _replacement_binding(state, q, previous_id):
         seen.add(cursor['id'])
         link = (cursor.get('decision_contract') or {}).get('supersedes')
         cursor = state['required_questions'][link['question_id']] if link else None
-    return {'question_id': previous_id, 'decision_contract_sha256': digest(old)}
+    link = {'question_id': previous_id, 'decision_contract_sha256': digest(old)}
+    if scope is not None:
+        link['scope_correction'] = copy.deepcopy(scope)
+    return link
 
 
 def _validate_approval_options(options):
@@ -177,7 +193,10 @@ def _validate_approval_options(options):
 def open_question(manager, question_id, question, affected_task_ids, options=None,
                   answer_mode='EXPLICIT_CHOICE', question_item_id=None,
                   approval_purpose=None, approval_artifacts=None, approval_subject=None,
-                  supersedes_question_id=None):
+                  supersedes_question_id=None, scope_correction_reason=None):
+    if scope_correction_reason is not None and (not supersedes_question_id
+            or not isinstance(scope_correction_reason, str) or not scope_correction_reason.strip()):
+        raise ValueError('scope correction requires a predecessor and an explicit reason')
     if not isinstance(question_id, str) or not question_id.strip() or not isinstance(question, str) or not question.strip():
         raise ValueError('question ID and text required')
     if answer_mode not in {'EXPLICIT_CHOICE', 'FREEFORM'}:
@@ -230,6 +249,19 @@ def open_question(manager, question_id, question, affected_task_ids, options=Non
         if supersedes_question_id is not None:
             if answer_mode != 'EXPLICIT_CHOICE' or not any(o['id'] == 'approve' for o in options):
                 raise ValueError('supersession requires explicit approve option')
+            if scope_correction_reason is not None:
+                from harness.execution_policy import membership
+                from harness.session_handoff import binding
+                predecessor = state['required_questions'][supersedes_question_id]
+                before = sorted(predecessor['affected_task_ids'])
+                if (manager.native_session_id is not None
+                        and any(not membership(state, manager.run_id, tid)
+                                or (binding(state, manager.run_id, tid) or {}).get('root_session_id') != manager.native_session_id
+                                for tid in before)):
+                    raise ValueError('scope correction requires native ownership of the original planned tasks')
+                q['decision_contract']['scope_correction'] = {
+                    'before': before, 'after': sorted(affected_task_ids), 'reason': scope_correction_reason,
+                }
             q['decision_contract']['supersedes'] = _replacement_binding(state, q, supersedes_question_id)
         if approval_purpose or supersedes_question_id is not None:
             prompt += _approval_suffix(approval_purpose, approval_subject, artifacts,
@@ -681,6 +713,12 @@ def _answer_question(manager, state, question_id, record_ordinal, payload_sha256
         q['answer']['validation'] = {'contract_sha256': digest(q['decision_contract']),
             'native_boundary': {'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}}
     manager._event(state, 'required_question_answered', state['tasks'][q['affected_task_ids'][0]], observed=q)
+    contract = q.get('decision_contract') or {}
+    if contract.get('scope_correction') and q['answer']['option']['id'] == 'approve':
+        manager._event(state, 'approval_scope_corrected', state['tasks'][q['affected_task_ids'][0]],
+                       observed={'question_id': q['id'], 'supersedes': contract['supersedes'],
+                                 'source': locator, 'decision_contract_sha256': digest(contract)})
+
     return copy.deepcopy(q)
 
 

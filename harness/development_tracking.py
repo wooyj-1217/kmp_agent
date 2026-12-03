@@ -183,7 +183,8 @@ def baseline(task):
 
 
 def dependency_gate(state, task):
-    for tid in task["dependencies"]:
+    from harness.stage_readiness import current_dependencies
+    for tid in current_dependencies(state, task):
         source = state["tasks"][tid]
         latest = source["reviews"][-1]["agent_run_id"] if source["reviews"] else None
         if execution_scope(source) == "code_implementation" and (not source.get("development_tracking") or not source["reviews"] or not source["reviews"][-1].get("development_evidence")):
