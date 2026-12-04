@@ -76,7 +76,10 @@ class InstalledProductGuard(unittest.TestCase):
                                '/usr/bin/install -d /var/db/example-publisher'):
                     with self.subTest(command=denied):
                         self.denied(self.tool(command=denied))
-                self.denied(self.tool(command=command, cwd=str(self.root.parent)))
+                self.denied(guard.evaluate(self.root, {
+                    'hook_event_name': 'PreToolUse', 'cwd': str(self.root), 'tool_name': 'Bash',
+                    'tool_input': {'command': command, 'workdir': str(self.root.parent)},
+                }))
 
     def test_upstream_pr_lookup_is_bound_to_installation(self):
         manifest = self.root / '.kmp-agent/installation.json'
