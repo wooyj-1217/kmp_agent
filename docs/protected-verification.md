@@ -59,3 +59,9 @@ rtk proxy python3 -m harness.protected_verification status --root /absolute/proj
 과거 원장은 읽고 원문을 보존한다. 보호 계약 없는 과거 작업은 `LEGACY_UNCERTIFIED`이며 새 공식 PASS로 승격하지 않는다. [기존 receipt 계약](verification-reliability.md), [QA 관찰/보완](qa.md), [개발 계획](templates/development-plan.md)을 함께 참조한다.
 
 선택 HTTP 시험과 앱별 fixture는 [별도 로컬 companion](examples-separation.md)에서 명시한 하네스 source/ref로 실행한다. 해당 시험은 현재 하네스·새 설치물의 기본 입력이 아니다. server/API 증거는 그 시험의 선언 범위에만 적용하고 제품 연동·재시작 영속성·모바일 UI 검증으로 확대하지 않는다.
+
+### 호스트 관리자 승인 진단
+
+제품 세션에서 호스트 승인 경로를 확인할 때 공식 `exec_command`에 `cmd: /usr/bin/sudo -n /usr/bin/true`, `sandbox_permissions: require_escalated`, 요청 이유를 담은 `justification`을 지정한다. 제품 훅은 이 고정 명령의 승인 판단을 플랫폼에 맡긴다. 플랫폼에서 거절하면 실행되지 않는다. 실행 시에도 `sudo -n`은 암호를 묻지 않으며, 종료 코드는 호스트 계정의 비대화형 sudo 가능 여부를 나타낸다.
+
+보호 발행기, 관리자 정책, 키 설치는 제품 작업 영역 밖의 별도 관리자 세션에서 진행한다. 제품 훅은 임의 sudo 명령과 외부 변경을 계속 차단한다.
