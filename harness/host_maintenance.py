@@ -21,7 +21,11 @@ def authorize(root, command, argv, args):
     key = hashlib.sha256(str(root).encode()).hexdigest()
     path = POLICY_DIRECTORY / (key + '.json')
     if not path.exists():
-        raise ValueError('host maintenance requires an administrator-owned command policy and Codex prompt rule')
+        raise ValueError(
+            'host maintenance policy is missing; this PreToolUse hook cannot require '
+            'a one-time Codex approval for sudo. Bootstrap the policy and prompt rule '
+            'from a separate administrator session'
+        )
     policy = json.loads(_protected(path).read_text())
     if (policy.get('schema_version') != 1 or policy.get('project_root') != str(root)
             or not isinstance(policy.get('commands'), list) or argv not in policy['commands']):

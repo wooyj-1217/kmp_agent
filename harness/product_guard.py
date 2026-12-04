@@ -708,6 +708,8 @@ def evaluate(root, payload):
                 # The native Bash hook may expose only the command string.
                 return {}
             if Path(argv[0]).name == 'sudo':
+                if payload.get('permission_mode') in {'dontAsk', 'bypassPermissions'}:
+                    raise ValueError('host maintenance is blocked in a Codex mode that suppresses approval')
                 if Path(workdir).resolve() != root:
                     raise ValueError('host maintenance request must originate at the product root')
                 from harness.host_maintenance import authorize

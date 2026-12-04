@@ -75,3 +75,7 @@ Codex의 `Bash` 훅은 명령 문자열만 전달할 수 있다. 제품 훅은 �
 관리자는 프로젝트 절대 경로의 SHA-256을 파일명으로 사용해 `/etc/kmp-agent/host-maintenance/<sha256>.json`에 `schema_version: 1`, `project_root`, `commands`를 등록할 수 있다. `commands`는 `/usr/bin/sudo`, `-n`, 관리자 소유 절대 실행 파일 및 지정 인자 순서로 구성한 argv 배열의 목록이다. 실행 파일과 정책 파일, 해당 상위 디렉터리는 관리자 소유이며 비관리자 쓰기가 금지돼야 한다. 관리자는 실행 파일이 사용하는 입력도 검토한다.
 
 같은 명령에는 활성 Codex 실행 정책의 `decision = "prompt"` 규칙을 구성하고, 플랫폼이 승인 요청을 허용하는 세션에서 사용한다. 규칙은 Codex를 다시 시작할 때 로드된다. Codex 규칙은 접두사 매칭이므로 제품 훅에서 전체 argv를 다시 대조한다. 훅은 실행과 플랫폼 승인 결정을 Codex에 맡긴다. 제품 훅은 Codex가 현재 세션에 로드한 규칙을 인증할 수 없으므로 관리자 배포 시 실제 승인 화면을 확인해야 한다. [Codex 실행 규칙](https://learn.chatgpt.com/docs/agent-configuration/rules)
+
+#### 관리자 정책이 없을 때의 최초 요청
+
+제품 세션의 `PreToolUse`는 일반 `Bash` 호출에서 명령 문자열을 받는다. 이 응답으로 Codex에 호출별 승인 표시를 강제할 수 없다. `permissionDecision: "ask"`는 지원되지 않으며, `PermissionRequest`는 Codex가 이미 심사하기로 한 호출에만 발생한다. `require_escalated`는 요청 필드일 뿐 사용자 승인 근거가 아니다. 따라서 관리자 정책 없이 들어온 최초 sudo 요청과 승인 표시를 생략하는 모드의 sudo 요청은 제품 훅에서 차단한다. 최초 정책 설정은 제품 루트 밖의 관리자 세션에 인계한다. [Codex 훅 인터페이스](https://learn.chatgpt.com/docs/hooks)

@@ -81,6 +81,24 @@ class InstalledProductGuard(unittest.TestCase):
                     'tool_input': {'command': command, 'workdir': str(self.root.parent)},
                 }))
 
+    def test_host_bootstrap_escalation_is_not_approval(self):
+        from harness import host_maintenance
+
+        with patch.object(host_maintenance, 'POLICY_DIRECTORY', self.root):
+            payload = dict(hook_event_name='PreToolUse', cwd=str(self.root),
+                           tool_name='Bash', permission_mode='default',
+                           tool_input={'command': '/usr/bin/sudo -n /usr/bin/true'})
+            self.assertIn('cannot require a one-time Codex approval',
+                          guard.evaluate(self.root, payload)['hookSpecificOutput']['permissionDecisionReason'])
+            payload.update(tool_name='exec_command', tool_input={
+                'cmd': '/usr/bin/sudo -n /usr/bin/true',
+                'sandbox_permissions': 'require_escalated', 'justification': 'Diagnostic'})
+            self.denied(guard.evaluate(self.root, payload))
+            for mode in ('dontAsk', 'bypassPermissions'):
+                with patch.object(host_maintenance, 'authorize',
+                                  side_effect=AssertionError('must deny before policy lookup')):
+                    self.denied(guard.evaluate(self.root, {**payload, 'permission_mode': mode}))
+
     def test_upstream_pr_lookup_is_bound_to_installation(self):
         manifest = self.root / '.kmp-agent/installation.json'
         manifest.write_text(json.dumps({'mode': 'installed',
