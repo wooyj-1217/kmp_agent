@@ -25,6 +25,7 @@
 | `v0.4.15` / VERSION `0.4.15` | [지원 범위](v0.4.15.md) · [본문 원본](v0.4.15-notes.md) | 관리 명령 사전 검사 지연 개선과 실제 KMP 신규·재개 검증. 최종 결과는 [GitHub Release](https://github.com/wooyj-1217/kmp_agent/releases/tag/v0.4.15)에서 확인한다. |
 | `v0.4.16` / VERSION `0.4.16` | [지원 범위](v0.4.16.md) · [본문 원본](v0.4.16-notes.md) | PR #38의 단계 보완·서비스 검증·명령 로그 복구. 게시 결과는 [GitHub Release](https://github.com/wooyj-1217/kmp_agent/releases/tag/v0.4.16)에서 확인한다. |
 | `v0.4.17` / VERSION `0.4.17` | [지원 범위](v0.4.17.md) · [본문 원본](v0.4.17-notes.md) | 종료된 Codex 세션의 제품 작업 시도 인계. 게시 결과는 [GitHub Release](https://github.com/wooyj-1217/kmp_agent/releases/tag/v0.4.17)에서 확인한다. |
+| `v0.4.18` / VERSION `0.4.18` | [지원 범위](v0.4.18.md) · [본문 원본](v0.4.18-notes.md) | 제품 훅의 고정 호스트 승인 진단. |
 | `v0.5.0` 철회 완료 | [당시 지원 범위](v0.5.0.md) · [당시 본문 원본](v0.5.0-notes.md) | 2026-11-12 사용자 명시 요청으로 태그·Release 삭제 확인. 기존 커밋 이력·검증 원본 보존. 변경 사항은 v0.4.2에 포함하며 최종 배포 결과는 해당 Release에서 확인 |
 | 최초 작업본 조사(과거 기록) | [작업본](working-tree.md) | VERSION 0.1.0이던 최초 조사와 당시 해시를 보존. 배포 식별·게시 여부는 위 버전별 행 참조 |
 

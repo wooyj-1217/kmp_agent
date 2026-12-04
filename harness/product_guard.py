@@ -662,6 +662,13 @@ def evaluate(root, payload):
             argv = _argv(command)
             if Path(workdir).resolve() == root and _managed_update_command(root, argv):
                 return {}
+            if (command == '/usr/bin/true' and Path(workdir).resolve() == root
+                    and isinstance(args, dict) and 'prefix_rule' not in args):
+                # The native Bash hook may expose only the command string.
+                return {}
+            if Path(argv[0]).name == 'sudo':
+                raise ValueError('host administrator commands require a separate administrator session')
+
         # Ending a conversational turn never certifies product completion.
         if event == 'Stop':
             return {}
