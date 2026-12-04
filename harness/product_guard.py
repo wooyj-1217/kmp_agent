@@ -662,19 +662,12 @@ def evaluate(root, payload):
             argv = _argv(command)
             if Path(workdir).resolve() == root and _managed_update_command(root, argv):
                 return {}
+            if (command == '/usr/bin/true' and Path(workdir).resolve() == root
+                    and isinstance(args, dict) and 'prefix_rule' not in args):
+                # The native Bash hook may expose only the command string.
+                return {}
             if Path(argv[0]).name == 'sudo':
-                # Return no hook decision so platform approval still applies.
-                if (payload.get('tool_name') in {'exec_command', 'functions.exec_command'}
-                        and command.strip() == '/usr/bin/sudo -n /usr/bin/true'
-                        and isinstance(args, dict) and 'cmd' in args
-                        and args.get('sandbox_permissions') == 'require_escalated'
-                        and 'prefix_rule' not in args
-                        and isinstance(args.get('justification'), str) and args['justification'].strip()
-                        and Path(workdir).resolve() == root):
-                    return {}
-                raise ValueError('host administrator commands require a separate administrator session; '
-                                 'the product hook only admits the fixed /usr/bin/sudo -n /usr/bin/true '
-                                 'diagnostic with require_escalated and a justification')
+                raise ValueError('host administrator commands require a separate administrator session')
 
         # Ending a conversational turn never certifies product completion.
         if event == 'Stop':

@@ -36,30 +36,25 @@ class InstalledProductGuard(unittest.TestCase):
     def test_host_approval_probe_defers_to_platform_without_granting_permission(self):
         payload = dict(hook_event_name='PreToolUse', cwd=str(self.root),
                        session_id='synthetic-session', tool_name='exec_command')
-        request = dict(cmd='/usr/bin/sudo -n /usr/bin/true',
-                       sandbox_permissions='require_escalated',
-                       justification='Check non-interactive administrator access')
+        request = dict(cmd='/usr/bin/true', sandbox_permissions='require_escalated',
+                       justification='Check the platform approval prompt')
         malformed = self.root / '.harness/tasks/tasks.yaml'
         malformed.parent.mkdir(parents=True)
         malformed.write_text('invalid ledger')
-        with patch('subprocess.run',
-                   side_effect=AssertionError('the hook must never execute the probe')):
+        with patch('subprocess.run', side_effect=AssertionError('the hook must never execute the probe')):
             self.assertEqual({}, guard.evaluate(self.root, {**payload, 'tool_input': request}))
+            self.assertEqual({}, guard.evaluate(self.root, {
+                **payload, 'tool_name': 'Bash', 'tool_input': {'command': '/usr/bin/true'}}))
             for changes in (
-                {'sandbox_permissions': 'use_default'}, {'justification': ' '},
-                {'cmd': 'sudo -n /usr/bin/true'}, {'cmd': '/usr/bin/sudo -n /usr/bin/false'},
-                {'cmd': '/usr/bin/sudo -n /usr/bin/true; true'},
-                {'cmd': '/usr/bin/sudo -n /usr/bin/true --'},
-                {'cmd': '/usr/bin/sudo -n /bin/sh'},
-                {'cmd': 'rtk proxy /usr/bin/sudo -n /usr/bin/true'},
-                {'prefix_rule': ['/usr/bin/sudo']},
+                {'cmd': 'true'}, {'cmd': '/usr/bin/true --'},
+                {'cmd': '/usr/bin/true; true'}, {'cmd': 'rtk proxy /usr/bin/true'},
+                {'cmd': '/usr/bin/sudo -n /usr/bin/true'}, {'cmd': 'sudo -n /bin/sh'},
+                {'prefix_rule': ['/usr/bin/true']},
                 {'workdir': str(self.root.parent)}, {'shell': '/bin/zsh'},
             ):
                 with self.subTest(changes=changes):
                     self.denied(guard.evaluate(self.root, {
                         **payload, 'tool_input': {**request, **changes}}))
-            self.denied(guard.evaluate(self.root, {
-                **payload, 'tool_name': 'Bash', 'tool_input': request}))
 
     def test_installed_target_has_tool_and_stop_guards(self):
         desired, _, _ = projects.plan(self.root, [])

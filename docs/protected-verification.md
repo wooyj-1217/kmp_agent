@@ -62,6 +62,8 @@ rtk proxy python3 -m harness.protected_verification status --root /absolute/proj
 
 ### 호스트 관리자 승인 진단
 
-제품 세션에서 호스트 승인 경로를 확인할 때 공식 `exec_command`에 `cmd: /usr/bin/sudo -n /usr/bin/true`, `sandbox_permissions: require_escalated`, 요청 이유를 담은 `justification`을 지정한다. 제품 루트와 기본 셸을 사용하고 `prefix_rule`을 생략한다. 제품 훅은 이 고정 명령의 승인 판단을 플랫폼에 맡긴다. 플랫폼에서 거절하면 실행되지 않는다. 실행 시에도 `sudo -n`은 암호를 묻지 않으며, 종료 코드는 현재 호스트 정책과 인증 상태에서 이 고정 명령의 실행 결과를 나타낸다.
+제품 세션에서 플랫폼 승인 경로를 확인할 때 공식 `exec_command`에 `cmd: /usr/bin/true`, `sandbox_permissions: require_escalated`, 요청 이유를 담은 `justification`을 지정한다. 제품 루트와 기본 셸을 사용하고 `prefix_rule`을 생략한다.
 
-보호 발행기, 관리자 정책, 키 설치는 제품 작업 영역 밖의 별도 관리자 세션에서 진행한다. 제품 훅은 임의 sudo 명령과 외부 변경을 계속 차단한다.
+Codex의 `Bash` 훅은 명령 문자열만 전달할 수 있다. 제품 훅은 고정된 비특권 진단을 통과시키고, 플랫폼은 실제 요청의 승인 정책을 적용한다. 진단의 종료 코드는 관리자 권한을 증명하지 않는다.
+
+관리자 권한 확인과 보호 발행기·정책·키 설치는 제품 작업 영역 밖의 별도 관리자 세션에서 진행한다.
