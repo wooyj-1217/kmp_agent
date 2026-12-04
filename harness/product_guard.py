@@ -463,11 +463,52 @@ def _process_diagnostic(argv):
     return bool(fields) and len(fields) == len(set(fields)) and set(fields) <= allowed
 
 
+def _upstream_repo(root):
+    from harness.managed_update import read_manifest
+    manifest = read_manifest(root)
+    source = manifest.get('source')
+    match = re.fullmatch(
+        r'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)'
+        r'([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+?)(?:\.git)?', source or '')
+    if manifest.get('mode') != 'installed' or not match:
+        raise ValueError('upstream PR lookup requires an installed GitHub source')
+    return match[1].lower()
+
+
+def _upstream_pr_list(root, argv):
+    if argv[:4] != ['gh', 'pr', 'list', '--repo'] or len(argv) not in {5, 7, 9}:
+        raise ValueError('use gh pr list --repo github.com/OWNER/REPO for the installed source; '
+                         'Draft PR creation and updates require a separate source checkout session')
+    if argv[4].lower() != 'github.com/' + _upstream_repo(root):
+        raise ValueError('PR lookup must target the installed source repository')
+    options = dict(zip(argv[5::2], argv[6::2]))
+    if (len(options) != (len(argv) - 5) // 2
+            or options.keys() - {'--state', '--limit'}
+            or options.get('--state', 'open') not in {'open', 'closed', 'merged', 'all'}
+            or not re.fullmatch(r'[1-9][0-9]?', options.get('--limit', '30'))):
+        raise ValueError('upstream PR list supports only --state and --limit (1–99)')
+
+
+def _upstream_pr_search(root, args):
+    if (not isinstance(args, dict)
+            or set(args) - {'repository_full_name', 'query', 'state', 'sort', 'order', 'topn'}
+            or not isinstance(args.get('repository_full_name'), str)
+            or args['repository_full_name'].lower() != _upstream_repo(root)
+            or not isinstance(args.get('query'), str)
+            or not re.fullmatch(r'[A-Za-z0-9 _./"-]{1,200}', args['query'])):
+        raise ValueError('PR search requires the exact installed repository and plain search terms')
+
+
 def _shell(root, state, session, command):
     argv = _argv(command)
     if _managed_update_command(root, argv):
         return
     if _process_diagnostic(argv):
+        return
+    if argv[0] == 'gh':
+        if shlex.split(command)[0] != 'gh':
+            raise ValueError('upstream PR lookup requires the direct gh command')
+        _upstream_pr_list(root, argv)
         return
     program = Path(argv[0]).name
     if argv[0] != program:
@@ -667,7 +708,8 @@ def evaluate(root, payload):
                 # The native Bash hook may expose only the command string.
                 return {}
             if Path(argv[0]).name == 'sudo':
-                raise ValueError('host administrator commands require a separate administrator session')
+                raise ValueError('host administrator commands require a separate administrator session; '
+                                 'use /usr/bin/true to check platform approval in the product session')
 
         # Ending a conversational turn never certifies product completion.
         if event == 'Stop':
@@ -681,6 +723,10 @@ def evaluate(root, payload):
                 tool = tool.split('.',1)[1]
             if tool.startswith('functions.') and tool.split('.',1)[1] in READ_TOOLS | {'exec_command','apply_patch'}:
                 tool = tool.split('.',1)[1]
+            if tool in {'mcp__codex_apps__github_search_prs',
+                        'mcp__codex_apps.github_search_prs', 'codex_appsgithub_search_prs'}:
+                _upstream_pr_search(root, args)
+                return {}
             if tool in CONTENT_READ_TOOLS:
                 _content_read(args)
                 return {}
