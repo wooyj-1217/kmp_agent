@@ -56,6 +56,38 @@ class InstalledProductGuard(unittest.TestCase):
                     self.denied(guard.evaluate(self.root, {
                         **payload, 'tool_input': {**request, **changes}}))
 
+    def test_upstream_pr_lookup_is_bound_to_installation(self):
+        manifest = self.root / '.kmp-agent/installation.json'
+        manifest.write_text(json.dumps({'mode': 'installed',
+                                        'source': 'git@github.com:Example/Harness.git'}))
+        self.assertEqual({}, self.tool(command='gh pr list --repo github.com/example/harness --state all --limit 15'))
+        for command in (
+            'gh pr list', 'gh pr list --repo example/harness',
+            'gh pr list --repo github.com/example/other',
+            'gh pr list --repo example.com/example/harness',
+            'gh pr list --repo github.com/example/harness --web',
+            'gh pr list --repo github.com/example/harness --repo github.com/example/other',
+            'gh pr create --repo github.com/example/harness --draft',
+            'gh pr edit --repo github.com/example/harness 42',
+            'gh api --method POST repos/example/harness/pulls',
+        ):
+            with self.subTest(command=command):
+                self.denied(self.tool(command=command))
+
+        payload = dict(hook_event_name='PreToolUse', session_id='synthetic-session',
+                       cwd=str(self.root), tool_name='mcp__codex_apps__github_search_prs')
+        args = {'repository_full_name': 'example/harness', 'query': 'host approval'}
+        self.assertEqual({}, guard.evaluate(self.root, {**payload, 'tool_input': args}))
+        for edits in ({'repository_full_name': 'example/other'},
+                      {'repository_full_name': ['example/harness', 'example/other']},
+                      {'repository_id': 42}, {'query': 'repo:example/other'},
+                      {'org': 'example'}):
+            self.denied(guard.evaluate(self.root, {**payload, 'tool_input': {**args, **edits}}))
+        self.denied(guard.evaluate(self.root, {**payload, 'tool_input': args,
+                                             'tool_name': 'mcp__codex_apps__github_create_pull_request'}))
+        manifest.write_text(json.dumps({'mode': 'installed', 'source': 'https://other.example/example/harness.git'}))
+        self.denied(self.tool(command='gh pr list --repo github.com/example/harness'))
+
     def test_installed_target_has_tool_and_stop_guards(self):
         desired, _, _ = projects.plan(self.root, [])
         hooks = json.loads(desired[self.root/'.codex/hooks.json'])['hooks']
