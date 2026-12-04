@@ -708,8 +708,11 @@ def evaluate(root, payload):
                 # The native Bash hook may expose only the command string.
                 return {}
             if Path(argv[0]).name == 'sudo':
-                raise ValueError('host administrator commands require a separate administrator session; '
-                                 'use /usr/bin/true to check platform approval in the product session')
+                if Path(workdir).resolve() != root:
+                    raise ValueError('host maintenance request must originate at the product root')
+                from harness.host_maintenance import authorize
+                authorize(root, command, argv, args)
+                return {}  # Preserve Codex's native execution-policy decision.
 
         # Ending a conversational turn never certifies product completion.
         if event == 'Stop':

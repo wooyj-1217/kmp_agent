@@ -56,6 +56,28 @@ class InstalledProductGuard(unittest.TestCase):
                     self.denied(guard.evaluate(self.root, {
                         **payload, 'tool_input': {**request, **changes}}))
 
+    def test_host_maintenance_exact_policy_defers_to_codex(self):
+        from hashlib import sha256
+        from harness import host_maintenance
+
+        argv = ['/usr/bin/sudo', '-n', '/usr/bin/install', '-d', '/var/db/example-publisher']
+        command = ' '.join(argv)
+        self.denied(self.tool(command=command))
+        policy = self.root / (sha256(str(self.root).encode()).hexdigest() + '.json')
+        policy.write_text(json.dumps({'schema_version': 1, 'project_root': str(self.root),
+                                      'commands': [argv]}))
+        with patch.object(host_maintenance, 'POLICY_DIRECTORY', self.root):
+            self.denied(self.tool(command=command))  # User-owned policy.
+            with patch.object(host_maintenance, '_protected', side_effect=Path), patch(
+                    'subprocess.run', side_effect=AssertionError('guard must not launch the command')):
+                self.assertEqual({}, self.tool(command=command))
+                for denied in (command + '/other', command + ' -v', 'sudo -n /bin/sh',
+                               command + '; /usr/bin/true', 'rtk proxy ' + command,
+                               '/usr/bin/install -d /var/db/example-publisher'):
+                    with self.subTest(command=denied):
+                        self.denied(self.tool(command=denied))
+                self.denied(self.tool(command=command, cwd=str(self.root.parent)))
+
     def test_upstream_pr_lookup_is_bound_to_installation(self):
         manifest = self.root / '.kmp-agent/installation.json'
         manifest.write_text(json.dumps({'mode': 'installed',
