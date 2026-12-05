@@ -1,6 +1,7 @@
 """Native exact-choice text is a transport, never an inferred approval."""
 import copy
 import json
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -26,6 +27,44 @@ class NativeTextApprovalTests(unittest.TestCase):
             [{'id':'approve','label':'Approve this exact scope'}, {'id':'reject','label':'Reject'}],
             approval_purpose='transport_probe', approval_subject={'scope':'synthetic'},
             approval_artifacts=['scope.md'], **extra)
+
+    def test_merge_guard_consumes_exact_native_approval(self):
+        from harness.product_guard import evaluate
+
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=self.root, stderr=subprocess.STDOUT).decode().strip()
+
+        git('init', '-b', 'demo/agent-0.4.0')
+        git('config', 'user.name', 'Synthetic')
+        git('config', 'user.email', 'synthetic@example.invalid')
+        (self.root / '.gitignore').write_text('.harness/\n.kmp-agent/\nhome/\n')
+        (self.root / '.kmp-agent').mkdir()
+        (self.root / '.kmp-agent/installation.json').write_text('{}')
+        git('add', '.gitignore', 'scope.md')
+        git('commit', '-m', 'base')
+        head = git('rev-parse', 'HEAD')
+        git('switch', '-c', 'incoming')
+        (self.root / 'feature.txt').write_text('feature')
+        git('add', 'feature.txt')
+        git('commit', '-m', 'incoming')
+        incoming = git('rev-parse', 'HEAD')
+        git('switch', 'demo/agent-0.4.0')
+        subject = {'destination_branch': 'demo/agent-0.4.0', 'destination_head': head,
+                   'source_commit': incoming}
+        self.activate()
+        question = self.m.open_question('MERGE', 'Approve the exact product merge', ['T'],
+            [{'id': 'approve', 'label': 'Approve exact merge'}, {'id': 'reject', 'label': 'Reject'}],
+            approval_purpose='git_merge', approval_subject=subject)
+        payload = {'hook_event_name': 'PreToolUse', 'cwd': str(self.root), 'session_id': SESSION,
+                   'tool_name': 'Bash', 'tool_input': {
+                       'command': f'git merge --no-edit --no-ff --no-squash --commit {incoming}'}}
+        self.assertEqual('deny', evaluate(self.root, payload)['hookSpecificOutput']['permissionDecision'])
+        self.call(question)
+        self.m.answer_question('MERGE', **self.reply('Approve exact merge'))
+        self.assertEqual({}, evaluate(self.root, payload))
+        git('branch', 'main', head)
+        git('switch', 'main')
+        self.assertEqual('deny', evaluate(self.root, payload)['hookSpecificOutput']['permissionDecision'])
 
     def test_exact_label_and_single_bullet_from_real_native_pair(self):
         self.activate()
