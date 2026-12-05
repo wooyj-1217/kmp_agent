@@ -2,6 +2,7 @@
 import json
 import unittest
 import subprocess
+import tempfile
 from unittest.mock import patch
 
 from harness import product_guard as guard
@@ -49,7 +50,8 @@ class WorkflowBoundaries(unittest.TestCase):
         git('config', 'user.email', 'synthetic@example.invalid')
         git('switch', '-c', 'demo/agent-0.4.0')
         (self.root / '.gitignore').write_text('.kmp-agent/\n.harness/\n')
-        git('add', '.gitignore')
+        (self.root / 'AGENTS.md').write_text('baseline instructions')
+        git('add', '.gitignore', 'AGENTS.md')
         git('commit', '-m', 'base')
         git('switch', '-c', 'incoming')
         (self.root / 'incoming.txt').write_text('incoming')
@@ -71,23 +73,53 @@ class WorkflowBoundaries(unittest.TestCase):
         (self.root / '.harness/tasks/tasks.yaml').write_text(json.dumps(state))
         receipt = {'purpose': 'git_merge', 'subject': subject, 'option_id': 'approve',
                    'source': {'session_id': 'synthetic-session'}}
-        self.denied(self.tool(command=command))
-        with patch('harness.decisions.resolved_answer', return_value=receipt) as approve:
+        remote = tempfile.TemporaryDirectory()
+        self.addCleanup(remote.cleanup)
+        git('init', '--bare', remote.name)
+        git('remote', 'add', 'origin', remote.name)
+        push = ['push', '--no-follow-tags', 'origin', 'demo/agent-0.4.0']
+        git(*push)
+        git('switch', 'incoming')
+        switch = 'git switch demo/agent-0.4.0'
+        self.denied(self.tool(command=switch))
+        with patch('harness.decisions.resolved_answer', return_value=receipt):
+            self.denied(self.tool(command='git switch --discard-changes demo/agent-0.4.0'))
+            self.denied(self.tool(command='git switch incoming'))
+            (self.root / 'destination.txt').write_text('conflicting switch edit')
+            self.denied(self.tool(command=switch))
+            (self.root / 'destination.txt').unlink()
+            (self.root / 'AGENTS.md').write_text('updated by installer')
+            (self.root / 'verification').mkdir()
+            (self.root / 'verification/local-record.txt').write_text('local evidence')
+            self.assertEqual({}, self.tool(command=switch))
+            git('switch', 'demo/agent-0.4.0')
             self.assertEqual({}, self.tool(command=command))
-            approve.assert_called_once_with(state, question, root=self.root)
             self.denied(self.tool(command=command.replace(incoming, 'incoming')))
             self.denied(self.tool(command=command + ' --squash'))
             self.denied(self.tool(command='git merge --abort'))
-            (self.root / 'dirty.txt').write_text('uncommitted')
+            (self.root / 'incoming.txt').write_text('overlaps incoming')
             self.denied(self.tool(command=command))
-            (self.root / 'dirty.txt').unlink()
+            (self.root / 'incoming.txt').unlink()
+            (self.root / '.git/info/exclude').write_text('/incoming.txt\n')
+            (self.root / 'incoming.txt').write_text('ignored collision')
+            self.denied(self.tool(command=command))
+            (self.root / 'incoming.txt').unlink()
+            git('add', 'AGENTS.md')
+            self.denied(self.tool(command=command))
+            git('restore', '--staged', 'AGENTS.md')
             receipt['source']['session_id'] = 'different-session'
             self.denied(self.tool(command=command))
             receipt['source']['session_id'] = 'synthetic-session'
             git(*argv)
             self.assertEqual(git('show', '-s', '--format=%P', 'HEAD').split(), [head, incoming])
+            self.assertEqual((self.root / 'AGENTS.md').read_text(), 'updated by installer')
+            self.assertEqual((self.root / 'verification/local-record.txt').read_text(), 'local evidence')
+            self.assertEqual(git('diff', '--cached', '--name-only'), '')
             self.denied(self.tool(command=command))
-        self.assertEqual({}, self.tool(command='git push --no-follow-tags origin demo/agent-0.4.0'))
+        self.assertEqual({}, self.tool(command='git ' + ' '.join(push)))
+        git(*push)
+        self.assertEqual(git('ls-remote', 'origin', 'refs/heads/demo/agent-0.4.0').split()[0],
+                         git('rev-parse', 'HEAD'))
 
     def test_only_explicit_development_branch_pushes_are_sharing(self):
         for command in ('git push', 'git push --tags origin', 'git push --no-follow-tags origin main',

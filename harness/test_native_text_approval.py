@@ -48,7 +48,6 @@ class NativeTextApprovalTests(unittest.TestCase):
         git('add', 'feature.txt')
         git('commit', '-m', 'incoming')
         incoming = git('rev-parse', 'HEAD')
-        git('switch', 'demo/agent-0.4.0')
         subject = {'destination_branch': 'demo/agent-0.4.0', 'destination_head': head,
                    'source_commit': incoming}
         self.activate()
@@ -58,9 +57,12 @@ class NativeTextApprovalTests(unittest.TestCase):
         payload = {'hook_event_name': 'PreToolUse', 'cwd': str(self.root), 'session_id': SESSION,
                    'tool_name': 'Bash', 'tool_input': {
                        'command': f'git merge --no-edit --no-ff --no-squash --commit {incoming}'}}
-        self.assertEqual('deny', evaluate(self.root, payload)['hookSpecificOutput']['permissionDecision'])
+        switch = {**payload, 'tool_input': {'command': 'git switch demo/agent-0.4.0'}}
+        self.assertEqual('deny', evaluate(self.root, switch)['hookSpecificOutput']['permissionDecision'])
         self.call(question)
         self.m.answer_question('MERGE', **self.reply('Approve exact merge'))
+        self.assertEqual({}, evaluate(self.root, switch))
+        git('switch', 'demo/agent-0.4.0')
         self.assertEqual({}, evaluate(self.root, payload))
         git('branch', 'main', head)
         git('switch', 'main')
