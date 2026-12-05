@@ -150,6 +150,17 @@ class WorkflowBoundaries(unittest.TestCase):
         git('push','--no-follow-tags','origin','feature')
         self.assertIn('refs/heads/feature',git('ls-remote','origin'))
         self.assertNotIn('refs/tags/',git('ls-remote','origin'))
+        git('tag', 'feature')
+        git('push', 'origin', 'refs/tags/feature')
+        for target in ('feature', 'refs/tags/feature', 'refs/heads/main',
+                       'refs/heads/feature refs/heads/other', 'refs/heads/feature:refs/heads/other'):
+            with self.subTest(target=target):
+                self.denied(self.tool(command=f'git push --no-follow-tags --delete origin {target}'))
+        self.assertEqual({}, self.tool(command='git push --no-follow-tags --delete origin refs/heads/feature'))
+        git('push', '--no-follow-tags', '--delete', 'origin', 'refs/heads/feature')
+        remote_refs = git('ls-remote', 'origin')
+        self.assertNotIn('refs/heads/feature', remote_refs)
+        self.assertIn('refs/tags/feature', remote_refs)
 
     def test_actual_collaboration_runtime_names(self):
         self.broken()

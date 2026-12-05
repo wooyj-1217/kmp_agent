@@ -407,11 +407,15 @@ def _save_or_share(args):
             raise ValueError('work saving requires explicit git commit -m <message> or -F <file>')
         return True
     if args[0] != 'push': return False
-    # A push shares a named development branch; tags, deletes, force/mirror,
-    # configured default refspecs and protected deployment refs stay denied.
+    # Require an explicit ref namespace for deletion. Git can resolve a
+    # short deletion target to a tag when no branch has that name.
+    delete = '--delete' in args[1:]
+    if delete and (len(args) != 5 or set(args[1:3]) != {'--no-follow-tags', '--delete'}
+                   or not args[4].startswith('refs/heads/') or ':' in args[4]):
+        raise ValueError('delete one development branch with git push --no-follow-tags --delete <remote-name> refs/heads/<branch>')
     if args.count('--no-follow-tags') != 1:
         raise ValueError('work sharing requires git push --no-follow-tags [-u] <remote> <branch>; prevent configured automatic tag publication')
-    values = [a for a in args[1:] if a not in {'-u', '--set-upstream', '--no-follow-tags'}]
+    values = args[3:] if delete else [a for a in args[1:] if a not in {'-u', '--set-upstream', '--no-follow-tags'}]
     if len(values) != 2 or not re.fullmatch(r'[A-Za-z0-9_.-]+', values[0]) or values[0].startswith('-'):
         raise ValueError('share with git push [-u] <remote-name> <branch>:refs/heads/<branch>')
     ref = values[1]
