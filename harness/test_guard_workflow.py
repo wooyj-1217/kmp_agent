@@ -41,6 +41,54 @@ class WorkflowBoundaries(unittest.TestCase):
             self.denied(self.tool(command=command))
         self.assertEqual({},self.tool(command="git commit -m '-n is a message'"))
 
+    def test_merge_requires_exact_current_native_approval_and_preserves_both_histories(self):
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=self.root, stderr=subprocess.STDOUT).decode().strip()
+
+        git('config', 'user.name', 'Synthetic')
+        git('config', 'user.email', 'synthetic@example.invalid')
+        git('switch', '-c', 'demo/agent-0.4.0')
+        (self.root / '.gitignore').write_text('.kmp-agent/\n.harness/\n')
+        git('add', '.gitignore')
+        git('commit', '-m', 'base')
+        git('switch', '-c', 'incoming')
+        (self.root / 'incoming.txt').write_text('incoming')
+        git('add', 'incoming.txt')
+        git('commit', '-m', 'incoming')
+        incoming = git('rev-parse', 'HEAD')
+        git('switch', 'demo/agent-0.4.0')
+        (self.root / 'destination.txt').write_text('destination')
+        git('add', 'destination.txt')
+        git('commit', '-m', 'destination')
+        head = git('rev-parse', 'HEAD')
+        argv = ['merge', '--no-edit', '--no-ff', '--no-squash', '--commit', incoming]
+        command = 'git ' + ' '.join(argv)
+        state = self.ledger()
+        subject = {'destination_branch': 'demo/agent-0.4.0', 'destination_head': head,
+                   'source_commit': incoming}
+        question = {'run_id': 'RUN', 'decision_contract': {'purpose': 'git_merge', 'subject': subject}}
+        state['required_questions'] = {'MERGE': question}
+        (self.root / '.harness/tasks/tasks.yaml').write_text(json.dumps(state))
+        receipt = {'purpose': 'git_merge', 'subject': subject, 'option_id': 'approve',
+                   'source': {'session_id': 'synthetic-session'}}
+        self.denied(self.tool(command=command))
+        with patch('harness.decisions.resolved_answer', return_value=receipt) as approve:
+            self.assertEqual({}, self.tool(command=command))
+            approve.assert_called_once_with(state, question, root=self.root)
+            self.denied(self.tool(command=command.replace(incoming, 'incoming')))
+            self.denied(self.tool(command=command + ' --squash'))
+            self.denied(self.tool(command='git merge --abort'))
+            (self.root / 'dirty.txt').write_text('uncommitted')
+            self.denied(self.tool(command=command))
+            (self.root / 'dirty.txt').unlink()
+            receipt['source']['session_id'] = 'different-session'
+            self.denied(self.tool(command=command))
+            receipt['source']['session_id'] = 'synthetic-session'
+            git(*argv)
+            self.assertEqual(git('show', '-s', '--format=%P', 'HEAD').split(), [head, incoming])
+            self.denied(self.tool(command=command))
+        self.assertEqual({}, self.tool(command='git push --no-follow-tags origin demo/agent-0.4.0'))
+
     def test_only_explicit_development_branch_pushes_are_sharing(self):
         for command in ('git push', 'git push --tags origin', 'git push --no-follow-tags origin main',
                         'git push --no-follow-tags origin HEAD:refs/tags/v1', 'git push --no-follow-tags origin HEAD:refs/heads/release/v1',

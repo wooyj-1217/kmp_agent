@@ -75,6 +75,7 @@ v0.4.2의 이미 설치된 guard에는 이 지원이 소급 반영되지 않는�
 ## 저장·공유·대화 종료와 제품 인증
 
 - `git add`와 명시적 메시지(`-m`/`--message`, `-F`/`--file`)를 지정한 `git commit`은 구현 착수와 분리한 작업 저장이다. 저장용으로 지원한 옵션만 허용하며 hook 우회·amend·대화형 add는 거부한다.
+- 제품 개발 브랜치 병합은 현재 네이티브 세션의 명시적 승인을 사용한다. 기존 `open-question`에서 `approval_purpose: git_merge`와 `approval_subject: {"destination_branch":"demo/agent-0.4.0","destination_head":"<현재 HEAD 전체 SHA>","source_commit":"<병합할 커밋 전체 SHA>"}`를 고정하고, 사용자가 `approve` 선택지를 고른 원본 응답을 `answer-question`으로 연결한다. 깨끗한 작업 트리에서 `git merge --no-edit --no-ff --no-squash --commit <병합할 커밋 전체 SHA>`를 실행한다. 현재 브랜치·HEAD·대상 커밋이 승인과 일치해야 하고 보호 브랜치와 하네스 제어 경로 변경은 거부한다. 충돌이 나면 별도 복구 절차를 사용한다.
 - `git push --no-follow-tags [-u] <remote-name> <branch>` 또는 `HEAD:refs/heads/<branch>`는 미완료 작업 공유용이다. 태그·삭제·force·mirror·기본 refspec·main/master/release/production 등 보호 대상은 거부한다. `--no-follow-tags`로 Git 설정의 자동 태그 게시도 억제한다. 서버의 branch protection과 CI 배포 정책은 별도다. 공유 허용을 릴리스 승인으로 사용하지 않는다.
 - Stop은 대화 턴 종료이며 원장·제품 완료를 검사하지 않는다. task DONE이나 검토 PASS를 만들지 않는다.
 - `finish --end-reason completed`(기본값)는 기존 제품 완료 계약을 검사한다. `blocked`, `handoff`, `user_stopped`, `paused`는 실행만 종료한다. 수행자는 `--result`에 이유·남은 작업·재개 지점을 기록해야 하며 하네스는 그 자유문 내용의 타당성을 인증하지 않는다. 작업·검토 상태는 바꾸지 않는다. 이것은 사용자 중단 승인을 자동 인증하는 기능이 아니다.

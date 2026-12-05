@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import sys
 
 from harness.tasks import Tasks
@@ -270,6 +271,48 @@ def _argv(command):
     return argv
 
 
+def _protected_branch(branch):
+    return any(part.lower() in {'main', 'master', 'release', 'releases', 'production',
+                                'prod', 'deploy', 'deployment', 'staging'}
+               for part in branch.split('/'))
+
+
+def _approved_merge(root, state, session, args):
+    from harness.decisions import resolved_answer
+    from harness.protected_verification import git
+
+    usage = 'git merge --no-edit --no-ff --no-squash --commit <full-commit-sha>'
+    if (len(args) != 6 or args[1:5] != ['--no-edit', '--no-ff', '--no-squash', '--commit']
+            or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', args[5])):
+        raise ValueError('approved merge requires ' + usage)
+    source = args[5]
+    branch = git(root, 'symbolic-ref', '--short', 'HEAD').decode().strip()
+    if _protected_branch(branch):
+        raise ValueError('approved product merge requires a development branch')
+    head = git(root, 'rev-parse', 'HEAD').decode().strip()
+    if git(root, 'rev-parse', source + '^{commit}').decode().strip() != source:
+        raise ValueError('merge source must identify an exact commit')
+    if git(root, 'status', '--porcelain=v1', '--untracked-files=all'):
+        raise ValueError('approved merge requires a clean product worktree')
+    base = git(root, 'merge-base', head, source).decode().strip()
+    changed = git(root, 'diff', '--name-only', '--no-renames', '-z', base, source, '--').split(b'\0')
+    if any(set(Path(path.decode(errors='surrogateescape')).parts) & CONTROL for path in changed):
+        raise ValueError('approved merge cannot modify protected harness or Git paths')
+    subject = {'destination_branch': branch, 'destination_head': head, 'source_commit': source}
+    state = state if state is not None else _state(root)
+    for question in state.get('required_questions', {}).values():
+        binding = state.get('execution_policy_bindings', {}).get(question.get('run_id'), {})
+        contract = question.get('decision_contract') or {}
+        if (not session or binding.get('root_session_id') != session or contract.get('purpose') != 'git_merge'
+                or contract.get('subject') != subject):
+            continue
+        receipt = resolved_answer(state, question, root=root)
+        if (receipt and receipt['purpose'] == 'git_merge' and receipt['subject'] == subject
+                and receipt['option_id'] == 'approve' and receipt['source']['session_id'] == session):
+            return
+    raise ValueError('exact git_merge approval required for current branch, HEAD and source commit')
+
+
 def _save_or_share(args):
     if not args: return False
     if args[0] == 'add':
@@ -315,7 +358,7 @@ def _save_or_share(args):
             or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_./-]*', destination)
             or ref == 'HEAD' or '..' in ref or '@{' in ref
             or source.startswith(('refs/tags/', '-'))
-            or any(p.lower() in {'main','master','release','releases','production','prod','deploy','deployment','staging'} for p in destination.split('/'))):
+            or _protected_branch(destination)):
         raise ValueError('push supports development branches only; release/protected refs require an external approved publication path')
     return True
 
@@ -545,6 +588,11 @@ def _shell(root, state, session, command):
                              'mutations require a separate session rooted in that repository')
         if args in (['remote','-v'], ['remote','--verbose'], ['remote']):
             return
+        if args[:1] == ['merge']:
+            if safe_status:
+                raise ValueError('Git read-only overrides are unsupported for merge')
+            _approved_merge(root, state, session, args)
+            return
         if _git_read(args):
             return
         if _save_or_share(args):
@@ -759,7 +807,7 @@ def evaluate(root, payload):
         else:
             raise ValueError('unsupported product guard event')
         return {}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.TimeoutExpired) as error:
         # Explicit supported denial is essential: hook errors alone may fail open.
         reason = 'Product contract guard: '+str(error)
         if event == 'PreToolUse':
