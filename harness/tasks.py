@@ -196,6 +196,10 @@ class Tasks:
         from harness.protected_verification import assess
         return assess(self.root, self.read()['tasks'][task_id])
 
+    def request_official_verification(self, task_id, qa_task_id=None):
+        from harness.trusted_verification import run
+        return run(self, task_id, qa_task_id)
+
     def record_context_maintenance(self, task_id, work_execution_id, report_path):
         from harness.completion import record
         return record(self, task_id, work_execution_id, report_path)
@@ -1066,7 +1070,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=logging.ROOT)
     parser.add_argument("--run-id", default=UNKNOWN)
-    parser.add_argument("action", choices=["bind-execution-session", "configure-execution-policy", "configure-task-plan", "open-question", "answer-question", "recover-question", "question-status", "register", "register-execution-plan", "revise-execution-plan", "configure-verification", "configure-completion", "configure-documents", "configure-verification-capabilities", "record-context-maintenance", "configure-development", "register-development-change", "refresh-validation", "configure-stage", "configure-stage-workflow", "bind-stage-inputs", "return-to-stage", "configure-delegation", "configure-runtime-limits", "configure-qa", "configure-collection", "collection-report", "integration", "ready", "begin", "submit", "review", "handoff", "checkpoint", "resume", "continue-command-run", "handoff-execution-session", "transition-approved-contract", "recover-contract-transition", "fail", "issue", "route-issue", "resolve-issue", "intervention", "bind-usage", "show"])
+    parser.add_argument("action", choices=["bind-execution-session", "configure-execution-policy", "configure-task-plan", "open-question", "answer-question", "recover-question", "question-status", "register", "register-execution-plan", "revise-execution-plan", "configure-verification", "configure-completion", "configure-documents", "configure-verification-capabilities", "record-context-maintenance", "request-official-verification", "configure-development", "register-development-change", "refresh-validation", "configure-stage", "configure-stage-workflow", "bind-stage-inputs", "return-to-stage", "configure-delegation", "configure-runtime-limits", "configure-qa", "configure-collection", "collection-report", "integration", "ready", "begin", "submit", "review", "handoff", "checkpoint", "resume", "continue-command-run", "handoff-execution-session", "transition-approved-contract", "recover-contract-transition", "fail", "issue", "route-issue", "resolve-issue", "intervention", "bind-usage", "show"])
     parser.add_argument("--data", type=Path)
     args = parser.parse_args()
     tasks = Tasks(args.root, args.run_id)

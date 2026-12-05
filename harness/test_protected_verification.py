@@ -4,17 +4,19 @@ These tests do not provision an administrator account or certify a product.
 """
 import base64
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
 from unittest.mock import patch
 
-from harness import protected_verification as pv
+from harness import protected_verification as pv, trusted_verification as remote
 from harness.logging import Logger
 from harness.tasks import Tasks
 
@@ -194,5 +196,217 @@ class ProtectedVerificationTests(unittest.TestCase):
         state['tasks'].pop('T'); self.manager.path.write_text(json.dumps(state))
         with self.assertRaisesRegex(ValueError,'missing from ledger'):self.manager.read()
 
+
+    def remote_fixture(self):
+        criteria = [{'id': f'QA-{n}', 'required': True, 'description': f'QA observation {n}'} for n in range(8)]
+        self.manager.register('F', 'QA', 'verification', 'Independent QA', 'synthetic scoped QA',
+                              criteria, ['plan.md'], execution_scope='documentation')
+        manifest = {'code.py': pv.sha((self.root/'code.py').read_bytes())}
+        scope = {'mode': 'target_paths', 'paths': ['code.py']}
+        report = {'result': 'PASS', 'authority': 'AGENT_QA_OBSERVATION_ONLY', 'target_task_id': 'T',
+                  'target_manifest': manifest, 'target_scope': scope, 'generated_paths': [],
+                  'criterion_definitions': criteria}
+        (self.root/'verification/qa.json').write_text(json.dumps(report))
+        ref = self.manager.artifact('verification/qa.json')
+        definition = self.manager.artifact('verification-plan.json')
+        def configure(state):
+            task = state['tasks']['T']
+            task.update(completion_semantics='implementation_qa_v1', approved_verification_definition=definition)
+            qa = state['tasks']['QA']
+            qa.update(state='DONE', criteria=criteria, completion_semantics='qa_observation_v1', qa_config={
+                'target_task_id': 'T', 'target_manifest': manifest, 'manifest_scope': scope,
+                'generated_paths': [], 'target_baseline': task['inputs'], 'attempts': [
+                    {'outcome': 'PASS', 'agent_run_id': 'qa-work', 'review_run_id': 'qa-review', 'report': ref}]},
+                reviews=[{'agent_run_id': 'qa-review', 'purpose': 'qa_observation',
+                          'results': [{'criterion_id': c['id'], 'result': 'PASS', 'evidence': ref} for c in criteria]}],
+                qa_observation_completion={'review_run_id': 'qa-review', 'claim_scope': 'QA_OBSERVATION_ONLY'})
+        self.manager._mutate('fixture authorized QA', configure, 'T')
+        task = json.loads(self.manager.path.read_text())['tasks']['T']
+        self.contract.update(completion_semantics='implementation_qa_v1', qa_task_id='QA',
+                             qa_approval=pv.qa_basis(self.root, task, {'qa_task_id': 'QA'}))
+        self.policy_patch.stop()
+        local_policy = patch.object(pv, 'POLICY_DIRECTORY', self.root/'absent-system-policy')
+        local_policy.start()
+        self.addCleanup(local_policy.stop)
+        config = {'project_id': 'synthetic-project', 'issuer': self.policy['issuer'], 'tasks': ['T'],
+                  'approval_revision': 'approved-1', 'public_key_pem': self.public,
+                  'endpoint': 'https://runner.example.invalid/verification'}
+        registration = patch.object(remote, 'load_registration', return_value=config)
+        self.configured_runner = registration.start()
+        self.addCleanup(registration.stop)
+        self.policy.update(runner_project_id=config['project_id'],
+                           runner_approval_revision=config['approval_revision'])
+
+    def runner_reply(self, request, request_id, change=None):
+        pv_target = pv.candidate(self.root, self.contract)
+        remote.validate_submission(request, self.policy, 'T', self.contract, pv_target)
+        self.assertEqual(request['qa_approval'], self.contract['qa_approval'])
+        evidence = {'path': 'verification/output.txt', 'sha256': pv.sha(b'protected worker output')}
+        payload = {**pv_target, 'issuer': self.policy['issuer'], 'task_id': 'T', 'job_id': request_id,
+                   'runner_request_sha256': request_id, 'runner_contract': copy.deepcopy(self.contract),
+                   'issued_at': time.time(), 'checks': [
+                       {**check, 'result': 'OBSERVED_PASS', 'exit_code': 0, 'outputs': [evidence],
+                        'result_files': [evidence], 'scenarios': [{'id': 'save_restore', 'result': 'PASS'}]}
+                       for check in self.definition['checks']]}
+        if change:
+            change(payload)
+        signature = subprocess.run(['/usr/bin/openssl', 'dgst', '-sha256', '-sign', str(self.key)],
+                                   input=pv.canonical(payload), capture_output=True, check=True).stdout
+        return {'payload': payload, 'signature': base64.b64encode(signature).decode()}
+
+    def test_registered_runner_certifies_existing_task_without_host_policy(self):
+        self.remote_fixture()
+        with patch.object(remote, 'load_registration', return_value=None):
+            self.assertEqual(self.status()['reason'], 'PROTECTED_AUTHORITY_UNAVAILABLE')
+        self.assertEqual(self.status()['reason'], 'RUNNER_REQUEST_REQUIRED')
+        before = self.manager.read()['tasks']
+        with patch.object(remote, 'exchange', side_effect=lambda _, request, key: self.runner_reply(request, key)) as send:
+            first = self.manager.request_official_verification('T', 'QA')
+            self.assertEqual(self.manager.request_official_verification('T', 'QA'), first)
+            send.assert_called_once()
+        self.assertEqual(first['result'], 'PASS')
+        self.assertEqual(first['approval_type'], 'OFFICIAL_CERTIFICATION')
+        self.assertEqual(first['qa_authorization']['authority'], 'REGISTERED_RUNNER')
+        self.assertEqual(self.status(), first)
+        after = self.manager.read()['tasks']
+        for key in ('executions', 'reviews', 'state'):
+            self.assertEqual(before['T'][key], after['T'][key])
+        self.assertEqual(before['QA'], after['QA'])
+        self.assertEqual(len(after['T']['runner_verification']['receipts']), 1)
+        self.assertNotIn('deployment_approval', after['T'])
+        self.assertEqual(self.complete(), 'DONE')
+        self.assertEqual(self.manager.read()['tasks']['T']['reviews'][-1]['protected_verification'], first)
+        # QA evidence changed since registration, invalidating the cached signature's target.
+        (self.root/'verification/qa.json').write_text('{}')
+        self.assertEqual(self.status()['result'], 'BLOCKED')
+
+    def test_simultaneous_retries_register_the_same_signed_response_once(self):
+        self.remote_fixture()
+        task = self.manager.read()['tasks']['T']
+        config = self.configured_runner.return_value
+        request = remote.submission(self.root, task, config, 'QA')
+        request_id = pv.sha(pv.canonical(request))
+        envelope = self.runner_reply(request, request_id)
+        barrier = threading.Barrier(2, timeout=10)
+
+        def duplicate(_, submitted, key):
+            self.assertEqual((submitted, key), (request, request_id))
+            barrier.wait()
+            return envelope
+
+        with patch.object(remote, 'exchange', side_effect=duplicate), ThreadPoolExecutor(2) as pool:
+            calls = [pool.submit(self.manager.request_official_verification, 'T', 'QA') for _ in range(2)]
+            self.assertEqual([call.result()['result'] for call in calls], ['PASS', 'PASS'])
+        task = self.manager.read()['tasks']['T']
+        self.assertEqual(list(task['runner_verification']['receipts']), [request_id])
+        events = [row for row in self.manager.logger.read()
+                  if row['event_type'] == 'official_verification_runner_result']
+        self.assertEqual(len(events), 1)
+
+    def test_registered_runner_rejects_forged_or_mismatched_signed_responses(self):
+        self.remote_fixture()
+        for key, value in [('commit', '0' * 40), ('definition_sha256', '0' * 64), ('qa_approval', {})]:
+            with self.subTest(key=key), patch.object(remote, 'exchange', side_effect=lambda _, r, i:
+                    self.runner_reply(r, i, lambda p: p.update({key: value}))):
+                self.assertEqual(self.manager.request_official_verification('T', 'QA')['reason'],
+                                 'RUNNER_RESPONSE_TARGET_MISMATCH')
+        def forge(_, request, key):
+            envelope = self.runner_reply(request, key)
+            envelope['payload']['job_id'] = 'forged'
+            return envelope
+        with patch.object(remote, 'exchange', side_effect=forge):
+            self.assertEqual(self.manager.request_official_verification('T', 'QA')['reason'], 'RUNNER_SIGNATURE_INVALID')
+        self.assertEqual(self.manager.read()['tasks']['T']['runner_verification']['receipts'], {})
+
+    def test_registered_task_binding_and_revision_cannot_be_bypassed_via_ledger(self):
+        self.remote_fixture()
+        with patch.object(remote, 'exchange', side_effect=lambda _, request, key: self.runner_reply(request, key)):
+            self.assertEqual(self.manager.request_official_verification('T', 'QA')['result'], 'PASS')
+        self.configured_runner.return_value['approval_revision'] = 'approved-2'
+        self.assertEqual(self.status()['reason'], 'RUNNER_RESPONSE_TARGET_MISMATCH')
+        state = json.loads(self.manager.path.read_text())
+        task = state['tasks']['T']
+        task.pop('runner_verification')
+        task.pop('protected_verification_required')
+        task.pop('approved_verification_definition')
+        self.manager.path.write_text(json.dumps(state))
+        self.assertTrue(pv.applies(self.root, task))
+        with self.assertRaisesRegex(ValueError, 'RUNNER_REQUEST_REQUIRED'):
+            self.complete()
+        state['tasks'].pop('T')
+        self.manager.path.write_text(json.dumps(state))
+        with self.assertRaisesRegex(ValueError, 'missing from ledger'):
+            self.manager.read()
+
+    def test_transport_polls_with_exact_request_and_timeout(self):
+        config = {'endpoint': 'https://runner.example.invalid/verification'}
+        submitted = {'commit': 'abc'}
+        request_id = pv.sha(pv.canonical(submitted))
+        opener = mock.Mock()
+        response = mock.MagicMock()
+        connection = mock.MagicMock()
+        connection.__enter__.return_value = response
+        opener.open.return_value = connection
+        with patch.object(remote, 'build_opener', return_value=opener) as build:
+            response.status = 202
+            with self.assertRaisesRegex(remote.RunnerError, 'RUNNER_PENDING') as pending:
+                remote.exchange(config, submitted, request_id)
+            self.assertTrue(pending.exception.retryable)
+            response.status = 200
+            response.read.return_value = b'{"payload":{}}'
+            self.assertEqual(remote.exchange(config, submitted, request_id), {'payload': {}})
+        for call in opener.open.call_args_list:
+            sent = call.args[0]
+            self.assertEqual((sent.full_url, sent.get_method(), sent.data),
+                             (config['endpoint'], 'POST', pv.canonical(submitted)))
+            self.assertEqual(sent.get_header('Idempotency-key'), request_id)
+            self.assertEqual(call.kwargs, {'timeout': 30})
+        self.assertIsInstance(build.call_args.args[0], remote.NoRedirect)
+
+    def test_worker_adapter_reuses_archive_and_passes_request_to_protected_publisher(self):
+        self.remote_fixture()
+        task = self.manager.read()['tasks']['T']
+        request = remote.submission(self.root, task, self.configured_runner.return_value, 'QA')
+        request_id = pv.sha(pv.canonical(request))
+        envelope = self.runner_reply(request, request_id)
+        workspace = self.root/'managed'/'workspace'
+        workspace.mkdir(parents=True)
+        receipts = self.root/'verification'
+        self.policy.update(execution_root=str(workspace), receipt_directory=str(receipts))
+        archive = pv._history_envelope(self.root, 'T', request_id, self.policy)
+
+        def publish(*args, **kwargs):
+            archive.write_text(json.dumps(envelope))
+
+        with (patch.object(pv, 'load_policy', return_value=self.policy),
+              patch.object(pv.os, 'geteuid', return_value=0),
+              patch.object(pv, '_protected', side_effect=lambda path: Path(path)),
+              patch.object(pv, 'publish', side_effect=publish) as worker):
+            for _ in range(2):
+                self.assertEqual(remote.respond(self.root, 'T', self.key, request), envelope)
+            worker.assert_called_once_with(self.root, 'T', self.key, request_id, timeout=300, runner_request=request)
+            self.policy['runner_approval_revision'] = 'approved-2'
+            with self.assertRaisesRegex(remote.RunnerError, 'RUNNER_SUBMISSION_DOES_NOT_MATCH_APPROVAL'):
+                remote.respond(self.root, 'T', self.key, request)
+
+    def test_registered_runner_records_unavailable_and_pending_then_reuses_request_key(self):
+        self.remote_fixture()
+        with patch.object(remote, 'load_registration', return_value=None):
+            result = self.manager.request_official_verification('T', 'QA')
+        self.assertEqual(result['reason'], 'PROTECTED_AUTHORITY_UNAVAILABLE')
+        self.assertTrue(result['retryable'])
+        keys = []
+        def retry(_, request, key):
+            keys.append(key)
+            if len(keys) == 1:
+                raise remote.RunnerError('RUNNER_PENDING', retryable=True)
+            return self.runner_reply(request, key)
+        with patch.object(remote, 'exchange', side_effect=retry):
+            pending = self.manager.request_official_verification('T', 'QA')
+            self.assertEqual((pending['reason'], pending['retryable']), ('RUNNER_PENDING', True))
+            self.assertEqual(self.status(), pending)
+            self.assertEqual(self.manager.request_official_verification('T', 'QA')['result'], 'PASS')
+        self.assertEqual(keys[0], keys[1])
+        self.assertEqual(len(self.manager.read()['tasks']['T']['runner_verification']['receipts']), 1)
 
 if __name__=='__main__':unittest.main()
