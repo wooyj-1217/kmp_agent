@@ -5,6 +5,7 @@ Unknown executable paths are denied, not heuristically treated as read-only.
 """
 import fnmatch
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -277,40 +278,106 @@ def _protected_branch(branch):
                for part in branch.split('/'))
 
 
-def _approved_merge(root, state, session, args):
-    from harness.decisions import resolved_answer
-    from harness.protected_verification import git
+def _changed_git_paths(git, first, second):
+    changed = git('diff', '--name-only', '--no-renames', '-z', first, second, '--')
+    return {path for path in changed.split(b'\0') if path}
 
-    usage = 'git merge --no-edit --no-ff --no-squash --commit <full-commit-sha>'
-    if (len(args) != 6 or args[1:5] != ['--no-edit', '--no-ff', '--no-squash', '--commit']
-            or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', args[5])):
-        raise ValueError('approved merge requires ' + usage)
-    source = args[5]
-    branch = git(root, 'symbolic-ref', '--short', 'HEAD').decode().strip()
-    if _protected_branch(branch):
-        raise ValueError('approved product merge requires a development branch')
-    head = git(root, 'rev-parse', 'HEAD').decode().strip()
-    if git(root, 'rev-parse', source + '^{commit}').decode().strip() != source:
-        raise ValueError('merge source must identify an exact commit')
-    if git(root, 'status', '--porcelain=v1', '--untracked-files=all'):
-        raise ValueError('approved merge requires a clean product worktree')
-    base = git(root, 'merge-base', head, source).decode().strip()
-    changed = git(root, 'diff', '--name-only', '--no-renames', '-z', base, source, '--').split(b'\0')
-    if any(set(Path(path.decode(errors='surrogateescape')).parts) & CONTROL for path in changed):
-        raise ValueError('approved merge cannot modify protected harness or Git paths')
-    subject = {'destination_branch': branch, 'destination_head': head, 'source_commit': source}
-    state = state if state is not None else _state(root)
+
+def _merge_approval(root, state, session, branch, head, source=None):
+    from harness.decisions import resolved_answer
+
     for question in state.get('required_questions', {}).values():
         binding = state.get('execution_policy_bindings', {}).get(question.get('run_id'), {})
         contract = question.get('decision_contract') or {}
+        subject = contract.get('subject')
         if (not session or binding.get('root_session_id') != session or contract.get('purpose') != 'git_merge'
-                or contract.get('subject') != subject):
+                or not isinstance(subject, dict) or set(subject) != {'destination_branch', 'destination_head', 'source_commit'}
+                or subject['destination_branch'] != branch or subject['destination_head'] != head
+                or not isinstance(subject['source_commit'], str)
+                or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', subject['source_commit'])
+                or source is not None and subject['source_commit'] != source):
             continue
         receipt = resolved_answer(state, question, root=root)
         if (receipt and receipt['purpose'] == 'git_merge' and receipt['subject'] == subject
                 and receipt['option_id'] == 'approve' and receipt['source']['session_id'] == session):
             return
-    raise ValueError('exact git_merge approval required for current branch, HEAD and source commit')
+    raise ValueError('exact git_merge approval required for destination branch, HEAD and source commit')
+
+
+def _rename_destinations(git, base, revision):
+    # Git can move incoming files along a directory rename made on either side.
+    fields = git('diff', '--name-status', '-z', '--find-renames', '--diff-filter=R', base, revision, '--')
+    parts = fields.rstrip(b'\0').split(b'\0') if fields else []
+    destinations = set()
+    for old, new in zip(parts[1::3], parts[2::3]):
+        destinations.add(new)
+        old_dir, _, _ = old.rpartition(b'/')
+        new_dir, _, _ = new.rpartition(b'/')
+        if new_dir and old_dir != new_dir:
+            destinations.add(new_dir)
+    return destinations
+
+
+def _preserve_git_worktree(git, paths, *, possible_paths=()):
+    if any(set(os.fsdecode(path).split('/')) & CONTROL for path in paths):
+        raise ValueError('approved switch or merge cannot modify protected harness or Git paths')
+    paths = paths.union(possible_paths)
+    # Ignored files matter too. Git may overwrite them by default.
+    status = git('status', '--porcelain=v1', '-z', '--no-renames',
+                 '--ignore-submodules=none', '--untracked-files=all', '--ignored=traditional')
+    for entry in status.split(b'\0'):
+        if not entry:
+            continue
+        flags, local = entry[:2], entry[3:].rstrip(b'/')
+        if flags[:1] not in {b' ', b'?', b'!'}:
+            raise ValueError('approved switch or merge cannot carry staged or unresolved changes')
+        if any(local == path or local.startswith(path + b'/') or path.startswith(local + b'/') for path in paths):
+            raise ValueError('approved switch or merge would overlap local path: ' + os.fsdecode(local))
+
+
+def _approved_git_integration(root, state, session, args):
+    from harness.protected_verification import git as inspect_git
+
+    def git(*argv):
+        return inspect_git(root, *argv)
+
+    root = Path(root)
+    switching = args[0] == 'switch'
+    if switching:
+        if (len(args) != 2 and (len(args) != 4 or args[1:3] != ['--no-guess', '--no-overwrite-ignore'])):
+            raise ValueError('approved switch requires git switch [--no-guess --no-overwrite-ignore] <development-branch>')
+        branch = args[-1]
+        if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_./-]*', branch) or branch.startswith('refs/'):
+            raise ValueError('approved switch requires an existing local development branch')
+        source = None
+    else:
+        options = ['--no-edit', '--no-ff', '--no-squash', '--commit']
+        if (args[1:-1] not in [options, options + ['--no-autostash', '--no-overwrite-ignore']]
+                or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', args[-1])):
+            raise ValueError('approved merge requires git merge --no-edit --no-ff --no-squash --commit <full-commit-sha>')
+        branch = git('symbolic-ref', 'HEAD').decode().strip().removeprefix('refs/heads/')
+        source = args[-1]
+    if _protected_branch(branch):
+        raise ValueError('approved switch or merge requires a development branch')
+    head = git('rev-parse', '--verify', 'refs/heads/' + branch).decode().strip()
+    _merge_approval(root, state if state is not None else _state(root), session, branch, head, source)
+    for marker in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer'):
+        path = Path(os.fsdecode(git('rev-parse', '--git-path', marker).rstrip(b'\n')))
+        if (root / path).exists():
+            raise ValueError('finish the current Git operation before switching or merging')
+    if switching:
+        # A local ref is required even when Git's remote-branch guessing is enabled.
+        current = git('rev-parse', '--verify', 'HEAD').decode().strip()
+        paths = _changed_git_paths(git, current, head)
+    else:
+        if git('rev-parse', source + '^{commit}').decode().strip() != source:
+            raise ValueError('merge source must identify an exact commit')
+        base = git('merge-base', head, source).decode().strip()
+        paths = _changed_git_paths(git, base, source)
+        renamed = _rename_destinations(git, base, head) | _rename_destinations(git, base, source)
+        _preserve_git_worktree(git, paths, possible_paths=renamed)
+        return
+    _preserve_git_worktree(git, paths)
 
 
 def _save_or_share(args):
@@ -588,10 +655,10 @@ def _shell(root, state, session, command):
                              'mutations require a separate session rooted in that repository')
         if args in (['remote','-v'], ['remote','--verbose'], ['remote']):
             return
-        if args[:1] == ['merge']:
+        if args and args[0] in {'merge', 'switch'}:
             if safe_status:
-                raise ValueError('Git read-only overrides are unsupported for merge')
-            _approved_merge(root, state, session, args)
+                raise ValueError('Git read-only overrides are unsupported for switch or merge')
+            _approved_git_integration(root, state, session, args)
             return
         if _git_read(args):
             return
