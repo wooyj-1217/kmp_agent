@@ -101,8 +101,11 @@ def applies(root, task):
     # task binding. An unreadable authority is a blocker, never an opt-out.
     try:
         policy = load_policy(root)
-        return requires(task) or task['task_id'] in (policy or {}).get('tasks', {})
-    except (OSError, ValueError, KeyError):
+        if policy is None:
+            from harness.trusted_verification import load_registration
+            policy = load_registration(root)
+        return requires(task) or bool(task.get('runner_verification')) or task['task_id'] in (policy or {}).get('tasks', {})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return True
 
 
@@ -111,6 +114,14 @@ def validate_ledger(root, state, allow_registration=False):
     if not isinstance(tasks, dict) or any(not isinstance(task, dict) or task.get('task_id') != key for key, task in tasks.items()):
         raise ValueError('task ledger key/identity mismatch; official completion blocked')
     policy = load_policy(root)
+    if policy is None:
+        from harness.trusted_verification import load_registration
+        try:
+            policy = load_registration(root)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            # Keep the ledger accessible for recording registration failures.
+            # applies()/assess() fail closed for an unreadable registration.
+            policy = None
     if policy and not allow_registration and set(policy['tasks']) - set(tasks):
         raise ValueError('protected tasks missing from ledger; official completion blocked')
 
@@ -311,11 +322,50 @@ def _blocked(contract, reason, **target):
     return {'result':'BLOCKED', 'reason':reason, 'checks':checks, **target}
 
 
+def checked_results(contract, payload, current, evidence_valid):
+    definition = contract['definition']
+    required_criteria = {c['id'] for c in contract['criteria'] if c['required']}
+    covered = {c['criterion_id'] for c in definition['checks'] if c['required']}
+    if not required_criteria.issubset(covered):
+        raise ValueError('approved definition omits mandatory completion criteria')
+    checks = payload.get('checks', [])
+    if not isinstance(checks, list) or any(not isinstance(row, dict) for row in checks):
+        raise ValueError('invalid protected job checks')
+    ids = [r.get('id') for r in checks]
+    if len(ids) != len(set(ids)) or set(ids) - {c['id'] for c in definition['checks']}:
+        raise ValueError('verification job has duplicate or unknown checks')
+    rows = []
+    for check in definition['checks']:
+        row = next((r for r in checks if r.get('id') == check['id']), {})
+        passed = row.get('result') == 'OBSERVED_PASS' and row.get('command') == check['command']
+        passed = passed and all(row.get(k) == check[k] for k in ('criterion_id', 'platform', 'kind', 'expected'))
+        if check['kind'] not in {'build', 'lint'}:
+            scenarios = row.get('scenarios', [])
+            passed = passed and bool(scenarios) and all(any(name in {s.get('id'), s.get('name')} and s.get('result') == 'PASS' for s in scenarios) for name in check['expected_tests'])
+            passed = passed and bool(row.get('result_files'))
+        passed = passed and row.get('exit_code') == 0 and bool(row.get('outputs'))
+        # Frozen raw result files and command output remain live evidence.
+        for ref in row.get('result_files', []) + row.get('outputs', []):
+            passed = passed and evidence_valid(ref)
+        observed_result = 'FAIL' if row.get('result') == 'FAIL' else 'NOT_RUN' if row.get('result') in {None,'NOT_RUN'} else 'BLOCKED'
+        rows.append({'id': check['id'], 'criterion_id': check['criterion_id'], 'platform': check['platform'], 'kind': check['kind'],
+                     'required': check['required'], 'result': 'PASS' if passed else observed_result,
+                     'reason': None if passed else row.get('reason') or 'REQUIRED_SCENARIO_NOT_VERIFIED',
+                     'commit': current['commit'], 'job_id': payload['job_id']})
+    passed = bool(rows) and all(r['result'] == 'PASS' for r in rows if r['required'])
+    return passed, rows
+
+
 def assess(root, task):
     """Read-only official status. Local PASS strings and QA summaries are ignored."""
     contract = None
     try:
         policy = load_policy(root)
+        if policy is None:
+            from harness.trusted_verification import assess_registered
+            remote = assess_registered(root, task)
+            if remote is not None:
+                return remote
         contract = (policy or {}).get('tasks', {}).get(task['task_id'])
         if not contract:
             return {'result': 'BLOCKED' if requires(task) else 'LEGACY_UNCERTIFIED',
@@ -359,37 +409,10 @@ def assess(root, task):
         evidence_root = Path(policy.get('execution_root', root)).resolve()
         if payload.get('evidence_root', str(Path(root).resolve())) != str(evidence_root):
             raise ValueError('verification evidence workspace differs from protected job')
-        definition = contract['definition']
-        required_criteria = {c['id'] for c in contract['criteria'] if c['required']}
-        covered = {c['criterion_id'] for c in definition['checks'] if c['required']}
-        if not required_criteria.issubset(covered):
-            raise ValueError('approved definition omits mandatory completion criteria')
-        checks = payload.get('checks', [])
-        if not isinstance(checks, list) or any(not isinstance(row, dict) for row in checks):
-            raise ValueError('invalid protected job checks')
-        ids = [r.get('id') for r in checks]
-        if len(ids) != len(set(ids)) or set(ids) - {c['id'] for c in definition['checks']}:
-            raise ValueError('verification job has duplicate or unknown checks')
-        rows = []
-        for check in definition['checks']:
-            row = next((r for r in checks if r.get('id') == check['id']), {})
-            passed = row.get('result') == 'OBSERVED_PASS' and row.get('command') == check['command']
-            passed = passed and all(row.get(k) == check[k] for k in ('criterion_id', 'platform', 'kind', 'expected'))
-            if check['kind'] not in {'build', 'lint'}:
-                scenarios = row.get('scenarios', [])
-                passed = passed and bool(scenarios) and all(any(name in {s.get('id'), s.get('name')} and s.get('result') == 'PASS' for s in scenarios) for name in check['expected_tests'])
-                passed = passed and bool(row.get('result_files'))
-            passed = passed and row.get('exit_code') == 0 and bool(row.get('outputs'))
-            # Frozen raw result files and command output remain live evidence.
-            for ref in row.get('result_files', []) + row.get('outputs', []):
-                file = (evidence_root / _relative(ref['path'])).resolve()
-                passed = passed and file.is_relative_to(evidence_root) and file.is_file() and sha(file.read_bytes()) == ref.get('sha256')
-            observed_result = 'FAIL' if row.get('result') == 'FAIL' else 'NOT_RUN' if row.get('result') in {None,'NOT_RUN'} else 'BLOCKED'
-            rows.append({'id': check['id'], 'criterion_id': check['criterion_id'], 'platform': check['platform'], 'kind': check['kind'],
-                         'required': check['required'], 'result': 'PASS' if passed else observed_result,
-                         'reason': None if passed else row.get('reason') or 'REQUIRED_SCENARIO_NOT_VERIFIED',
-                         'commit': current['commit'], 'job_id': payload['job_id']})
-        passed = bool(rows) and all(r['result'] == 'PASS' for r in rows if r['required'])
+        def evidence_valid(ref):
+            file = (evidence_root / _relative(ref['path'])).resolve()
+            return file.is_relative_to(evidence_root) and file.is_file() and sha(file.read_bytes()) == ref.get('sha256')
+        passed, rows = checked_results(contract, payload, current, evidence_valid)
         return {'result': 'PASS' if passed else 'BLOCKED', 'reason': None if passed else 'REQUIRED_CHECKS_INCOMPLETE',
                 'approval_type': 'OFFICIAL_CERTIFICATION',
                 'qa_authorization': {'approval_type':'QA_AUTHORIZATION', 'authority':'PROTECTED_ADMIN_POLICY',
@@ -407,7 +430,7 @@ def gate(manager, task):
     return result
 
 
-def publish(root, task_id, private_key, job_id, *, timeout=300):
+def publish(root, task_id, private_key, job_id, *, timeout=300, runner_request=None):
     """Protected job only: execute approved definitions, never sign an agent report.
 
     Administrator must isolate this service identity and its key from candidate
@@ -443,6 +466,9 @@ def publish(root, task_id, private_key, job_id, *, timeout=300):
         if not any(rel == p or rel.startswith(p + '/') for p in writable):
             _protected(path)
     before = candidate(workspace, contract, identity=(uid, gid))
+    if runner_request is not None:
+        from harness.trusted_verification import validate_submission
+        validate_submission(runner_request, policy, task_id, contract, before)
     observed = _runner().run_verification(contract['definition'], workspace, timeout=timeout, execution_identity=(uid, gid))
     after = candidate(workspace, contract, identity=(uid, gid))
     if before != after:
@@ -450,6 +476,8 @@ def publish(root, task_id, private_key, job_id, *, timeout=300):
     payload = {**before, 'project_root': str(Path(root).resolve()), 'task_id': task_id,
                'issuer': policy['issuer'], 'publisher_uid': policy['publisher_uid'], 'job_id': job_id,
                'checks': observed['checks'], 'evidence_root': str(workspace), 'issued_at': time.time()}
+    if runner_request is not None:
+        payload.update(runner_request_sha256=sha(canonical(runner_request)), runner_contract=contract)
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory); (base/'payload').write_bytes(canonical(payload))
         proc = subprocess.run(['/usr/bin/openssl', 'dgst', '-sha256', '-sign', str(key), str(base/'payload')], capture_output=True, timeout=10,
@@ -462,26 +490,42 @@ def publish(root, task_id, private_key, job_id, *, timeout=300):
         raise PermissionError('protected receipt cannot be a symlink')
     data = json.dumps({'payload': payload, 'signature': base64.b64encode(proc.stdout).decode()}, ensure_ascii=False, indent=2)
     archive = _history_envelope(root, task_id, job_id, policy)
-    with archive.open('x') as stream:
-        stream.write(data)
-        stream.flush(); os.fsync(stream.fileno())
     temporary = target.with_name(target.name + '.' + uuid.uuid4().hex + '.tmp')
-    with temporary.open('x') as stream:
-        stream.write(data)
-        stream.flush(); os.fsync(stream.fileno())
-    temporary.replace(target)
+    try:
+        with temporary.open('x') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, archive)
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
     return target
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['status', 'publish'])
+    parser.add_argument('action', choices=['status', 'publish', 'respond'])
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--task-id', required=True)
     parser.add_argument('--private-key', type=Path)
     parser.add_argument('--job-id')
+    parser.add_argument('--request-file', type=Path)
     parser.add_argument('--timeout', type=int, default=300, help='verification timeout per check in seconds')
     args = parser.parse_args(argv)
+    if args.action == 'respond':
+        if not args.private_key or not args.request_file or args.timeout <= 0:
+            parser.error('respond requires protected private key, request file and positive timeout')
+        from harness.trusted_verification import MAX_RESPONSE, respond
+        if os.geteuid() != 0:
+            raise PermissionError('remote worker requires the protected publisher')
+        with args.request_file.open('rb') as stream:
+            data = stream.read(MAX_RESPONSE + 1)
+        if len(data) > MAX_RESPONSE:
+            parser.error('runner request exceeds size limit')
+        request = json.loads(data)
+        print(json.dumps(respond(args.root, args.task_id, args.private_key, request, timeout=args.timeout)))
+        return 0
     if args.action == 'publish':
         if not args.private_key or not args.job_id:
             parser.error('publish requires protected private key and job ID')

@@ -248,9 +248,8 @@ Existing unmarked QA tasks retain their earlier review semantics.
 
 Official certification of the target is a separate explicit review. It requires
 the latest exact passing QA attempt, unchanged report/evidence and target code,
-plus administrator approval of that exact QA basis in the protected policy and
+plus approval of that exact QA basis by the protected host policy or registered runner and
 valid protected execution evidence. QA FAIL, stale or altered evidence and code
 changes cannot be replaced by a local PASS/DONE claim. The publisher signs the
-administrator-approved QA basis; local QA state alone is not its trust root.
-See the protected contract for the exact approval fields. This does not deploy
-the authority or automatically dispatch QA or certification.
+independently approved QA basis. Local QA state alone cannot authorize certification.
+See the [protected verification workflow](protected-verification.md) for the approval fields and explicit orchestrator request.
